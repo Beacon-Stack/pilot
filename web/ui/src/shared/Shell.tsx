@@ -8,8 +8,11 @@
 // Viewport tiers, narrowest to widest:
 //
 //   mobile   <768px   slide-out drawer + hamburger top bar
-//   compact  768-1100 sidebar force-collapsed to ~60px icons-only
-//   wide     >=1100px sidebar honors the user's saved expanded/collapsed
+//   compact  768-1100 sidebar is ~60px icons-only until the user expands it
+//   wide     >=1100px sidebar is expanded until the user collapses it
+//
+// Compact and wide each remember their own choice, so expanding the
+// sidebar on a big monitor doesn't crowd the page on a small one.
 //
 // Per the web-shared convention this file imports only React and
 // react-router-dom — no lucide. The four icons it needs (Menu, X,
@@ -276,7 +279,6 @@ function Sidebar({
   onClose,
   isMobile,
   mobileOpen,
-  autoCollapsed,
   appName,
   appIcon,
   homePath,
@@ -296,7 +298,6 @@ function Sidebar({
   // fixed-position nav, where the percentage resolves against the
   // nav's own width.
   mobileOpen: boolean;
-  autoCollapsed: boolean;
   appName: string;
   appIcon: ReactNode;
   homePath: string;
@@ -501,9 +502,10 @@ function Sidebar({
             {(isMobile || !collapsed) && <span>Docs</span>}
           </a>
         )}
-        {!isMobile && !autoCollapsed && (
+        {!isMobile && (
           <button
             onClick={onCollapse}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             style={{
               display: "flex",
               alignItems: "center",
@@ -528,6 +530,27 @@ function Sidebar({
   );
 }
 
+// ── Internal: saved sidebar choice ───────────────────────────────────────────
+// Storage can be unavailable (private windows, blocked site data); the
+// sidebar then falls back to its default and forgets the choice on reload.
+
+function readCollapsed(key: string, fallback: boolean): boolean {
+  try {
+    const saved = localStorage.getItem(key);
+    return saved === null ? fallback : saved === "true";
+  } catch {
+    return fallback;
+  }
+}
+
+function writeCollapsed(key: string, collapsed: boolean) {
+  try {
+    localStorage.setItem(key, String(collapsed));
+  } catch {
+    // Nothing to do: the choice still holds for this page load.
+  }
+}
+
 // ── Public: Shell ────────────────────────────────────────────────────────────
 
 export default function Shell({
@@ -541,24 +564,35 @@ export default function Shell({
   sidebarFooterExtras,
   overlay,
 }: ShellProps) {
-  const [userCollapsed, setUserCollapsed] = useState(() => {
-    return localStorage.getItem(collapsedStorageKey) === "true";
-  });
+  const compactStorageKey = `${collapsedStorageKey}-compact`;
+  const [wideCollapsed, setWideCollapsed] = useState(
+    () => readCollapsed(collapsedStorageKey, false),
+  );
+  // Compact (768–1100px) starts collapsed: the page needs the room more
+  // than the sidebar needs its labels.
+  const [compactCollapsed, setCompactCollapsed] = useState(
+    () => readCollapsed(compactStorageKey, true),
+  );
   const [mobileOpen, setMobileOpen] = useState(false);
   const mode = useViewportMode();
   const isMobile = mode === "mobile";
 
-  // In compact mode (768–1100px) the sidebar is force-collapsed
-  // regardless of saved preference — the right pane needs every pixel.
-  const collapsed = mode === "compact" ? true : userCollapsed;
+  const collapsed = mode === "compact" ? compactCollapsed : wideCollapsed;
+
+  function toggleCollapsed() {
+    const next = !collapsed;
+    if (mode === "compact") {
+      setCompactCollapsed(next);
+      writeCollapsed(compactStorageKey, next);
+    } else {
+      setWideCollapsed(next);
+      writeCollapsed(collapsedStorageKey, next);
+    }
+  }
 
   useEffect(() => {
     if (!isMobile) setMobileOpen(false);
   }, [isMobile]);
-
-  useEffect(() => {
-    localStorage.setItem(collapsedStorageKey, String(userCollapsed));
-  }, [userCollapsed, collapsedStorageKey]);
 
   // Close the mobile drawer + scroll to top on every route change.
   const location = useLocation();
@@ -587,11 +621,10 @@ export default function Shell({
       {/* Sidebar — slides in/out on mobile via its own transform. */}
       <Sidebar
         collapsed={collapsed}
-        onCollapse={() => setUserCollapsed((c) => !c)}
+        onCollapse={toggleCollapsed}
         onClose={() => setMobileOpen(false)}
         isMobile={isMobile}
         mobileOpen={mobileOpen}
-        autoCollapsed={mode === "compact"}
         appName={appName}
         appIcon={appIcon}
         homePath={homePath}
