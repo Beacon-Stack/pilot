@@ -81,7 +81,7 @@ function HealthIndicator() {
 function DocsLink() {
   return (
     <a
-      href="https://pilot.tv/docs"
+      href="https://beaconstack.io/pilot"
       target="_blank"
       rel="noopener noreferrer"
       style={{
