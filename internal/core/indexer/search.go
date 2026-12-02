@@ -38,6 +38,11 @@ type SearchResult struct {
 	// them creates "content loss traps" when false-positive blocklists
 	// or overly-aggressive min_seeders thresholds silently eat content.
 	FilterReasons []string
+	// SeedsVerified is true when Seeds and Peers hold what trackers
+	// reported just now (see ApplyVerifiedSeeds), not the indexer's
+	// figure, which is then kept in AdvertisedSeeds.
+	SeedsVerified   bool
+	AdvertisedSeeds int
 }
 
 // Service manages indexer configuration and search orchestration.

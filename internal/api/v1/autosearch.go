@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -14,6 +15,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/downloader"
 	"github.com/beacon-stack/pilot/internal/core/indexer"
 	"github.com/beacon-stack/pilot/internal/core/quality"
+	"github.com/beacon-stack/pilot/internal/core/seedcheck"
 	"github.com/beacon-stack/pilot/internal/core/show"
 	"github.com/beacon-stack/pilot/internal/core/wanted"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
@@ -24,6 +26,11 @@ import (
 // out of the handler closure so the same flow can be reused by the
 // /grabs/by-hash/{hash}/research endpoint, which calls it after
 // blocklisting the dead release.
+// maxAutoSeedChecks is how many of the best-ranked releases an
+// auto-search checks with trackers. The pick is almost always among
+// them, and the check costs a round of tracker requests.
+const maxAutoSeedChecks = 40
+
 type autoSearchDeps struct {
 	ShowSvc       *show.Service
 	IndexerSvc    *indexer.Service
@@ -109,6 +116,19 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 
 	// Filter results to only include the requested series and season/episode.
 	results := filterByEpisode(snap.Results, series.Title, series.AlternateTitles, p.Season, p.Episode, absoluteEp, tvdbToAbs)
+
+	// Check the best-ranked releases' seed counts with trackers (through
+	// Haul), so a release whose seeders have gone is tagged and skipped.
+	// With no Haul to ask, or a failed check, the indexers' counts stay.
+	if deps.DownloaderSvc != nil && len(results) > 0 {
+		asked, answered, vErr := seedcheck.NewService(deps.DownloaderSvc).VerifyResults(ctx, indexerSvc, results, maxAutoSeedChecks, nil)
+		switch {
+		case vErr != nil && !errors.Is(vErr, seedcheck.ErrUnavailable):
+			slog.Warn("auto-search: seed check failed, using the indexers' counts", "series_id", p.SeriesID, "error", vErr)
+		case vErr == nil && asked > 0:
+			slog.Info("auto-search: checked seed counts with trackers", "series_id", p.SeriesID, "asked", asked, "answered", answered)
+		}
+	}
 
 	// Tag releases outside the series' quality profile. For auto-search
 	// these tags also gate the viable set further down, so the auto-grab

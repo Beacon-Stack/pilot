@@ -23,19 +23,23 @@ import (
 
 // releaseBody is the API representation of a single indexer search result.
 type releaseBody struct {
-	GUID         string         `json:"guid"`
-	Title        string         `json:"title"`
-	Indexer      string         `json:"indexer"`
-	IndexerID    string         `json:"indexer_id"`
-	Protocol     string         `json:"protocol"`
-	DownloadURL  string         `json:"download_url"`
-	InfoURL      string         `json:"info_url,omitempty"`
-	Size         int64          `json:"size"`
-	Seeds        int            `json:"seeds,omitempty"`
-	Peers        int            `json:"peers,omitempty"`
-	AgeDays      float64        `json:"age_days,omitempty"`
-	Quality      plugin.Quality `json:"quality"`
-	QualityScore int            `json:"quality_score"`
+	GUID        string `json:"guid"`
+	Title       string `json:"title"`
+	Indexer     string `json:"indexer"`
+	IndexerID   string `json:"indexer_id"`
+	Protocol    string `json:"protocol"`
+	DownloadURL string `json:"download_url"`
+	InfoURL     string `json:"info_url,omitempty"`
+	Size        int64  `json:"size"`
+	Seeds       int    `json:"seeds,omitempty"`
+	Peers       int    `json:"peers,omitempty"`
+	// SeedsVerified is true when seeds and peers are what trackers
+	// reported just now; the indexer's figure is then in advertised_seeds.
+	SeedsVerified   bool           `json:"seeds_verified,omitempty"`
+	AdvertisedSeeds int            `json:"advertised_seeds,omitempty"`
+	AgeDays         float64        `json:"age_days,omitempty"`
+	Quality         plugin.Quality `json:"quality"`
+	QualityScore    int            `json:"quality_score"`
 	// PackType classifies the release as "season", "multi_episode", "episode",
 	// or "" (unknown). Used by the interactive search UI to group, filter,
 	// and badge releases. Mirrors indexer.SearchResult.PackType.
@@ -88,6 +92,9 @@ type releaseListBody struct {
 	// Done is false on the partial results the stream endpoint sends
 	// while indexers are still answering, and true on the last.
 	Done bool `json:"done"`
+	// CheckingSeeds is true on the one line sent after every indexer has
+	// answered and before the seed counts come back from the trackers.
+	CheckingSeeds bool `json:"checking_seeds,omitempty"`
 }
 
 type releaseListOutput struct {
@@ -214,23 +221,25 @@ func indexerResultToReleaseBody(r indexer.SearchResult) *releaseBody {
 		q = plugin.ParseQualityFromTitle(r.Title)
 	}
 	return &releaseBody{
-		GUID:          r.GUID,
-		Title:         r.Title,
-		Indexer:       r.Indexer,
-		IndexerID:     r.IndexerID,
-		Protocol:      string(r.Protocol),
-		DownloadURL:   r.DownloadURL,
-		InfoURL:       r.InfoURL,
-		Size:          r.Size,
-		Seeds:         r.Seeds,
-		Peers:         r.Peers,
-		AgeDays:       r.AgeDays,
-		Quality:       q,
-		QualityScore:  q.Score(),
-		PackType:      string(r.PackType),
-		EpisodeCount:  r.EpisodeCount,
-		FilterReasons: append([]string(nil), r.FilterReasons...),
-		Languages:     r.Languages,
+		GUID:            r.GUID,
+		Title:           r.Title,
+		Indexer:         r.Indexer,
+		IndexerID:       r.IndexerID,
+		Protocol:        string(r.Protocol),
+		DownloadURL:     r.DownloadURL,
+		InfoURL:         r.InfoURL,
+		Size:            r.Size,
+		Seeds:           r.Seeds,
+		Peers:           r.Peers,
+		SeedsVerified:   r.SeedsVerified,
+		AdvertisedSeeds: r.AdvertisedSeeds,
+		AgeDays:         r.AgeDays,
+		Quality:         q,
+		QualityScore:    q.Score(),
+		PackType:        string(r.PackType),
+		EpisodeCount:    r.EpisodeCount,
+		FilterReasons:   append([]string(nil), r.FilterReasons...),
+		Languages:       r.Languages,
 	}
 }
 
@@ -254,6 +263,7 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, showSvc *s
 		defer cancel()
 		// Indexer errors are in the outcomes; the combined error is redundant.
 		snap, _ := indexerSvc.SearchInteractive(searchCtx, rs.groups, nil)
+		snap = rs.verifySeeds(ctx, snap, indexerSvc, downloaderSvc)
 		return &releaseListOutput{Body: rs.list(ctx, snap)}, nil
 	})
 
@@ -275,7 +285,7 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, showSvc *s
 			return nil, err
 		}
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
-			streamReleases(hctx, indexerSvc, rs)
+			streamReleases(hctx, indexerSvc, downloaderSvc, rs)
 		}}, nil
 	})
 

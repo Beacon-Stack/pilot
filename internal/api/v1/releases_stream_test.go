@@ -162,7 +162,7 @@ func TestStreamReleases_SendsFastResultsFirstThenDone(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/series/x/releases/stream?season=1", nil)
 	hctx := humatest.NewContext(&huma.Operation{}, req, w)
 	go func() {
-		streamReleases(hctx, svc, rs)
+		streamReleases(hctx, svc, nil, rs)
 		pw.Close()
 	}()
 
