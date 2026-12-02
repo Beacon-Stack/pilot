@@ -26,6 +26,22 @@ type queueItemBody struct {
 	DownloadClientID string    `json:"download_client_id,omitempty"`
 	ClientItemID     string    `json:"client_item_id,omitempty"`
 	GrabbedAt        time.Time `json:"grabbed_at"`
+	// SeasonNumber is the season a pack covers; absent for single episodes.
+	SeasonNumber *int `json:"season_number,omitempty"`
+	// Health is set once the download has been measured, for download
+	// clients that report speed and swarm (Haul).
+	Health *queueHealthBody `json:"health,omitempty"`
+}
+
+type queueHealthBody struct {
+	Slow           bool      `json:"slow"                      doc:"True when the download would take many hours at its current speed"`
+	Reason         string    `json:"reason,omitempty"          doc:"Why it is slow, as one sentence"`
+	DownloadRate   int64     `json:"download_rate"             doc:"Bytes per second"`
+	ETASeconds     int64     `json:"eta_seconds,omitempty"     doc:"Seconds left at the current speed; absent when it is not moving"`
+	TrackerKnown   bool      `json:"tracker_known"             doc:"False when no tracker answered, so tracker_seeders means nothing"`
+	TrackerSeeders int       `json:"tracker_seeders"`
+	ConnectedSeeds int       `json:"connected_seeds"`
+	CheckedAt      time.Time `json:"checked_at"`
 }
 
 type queueListOutput struct {
@@ -56,7 +72,21 @@ type queueBlocklistOutput struct{}
 // Helpers
 
 func queueItemToBody(item queue.Item) *queueItemBody {
+	var health *queueHealthBody
+	if h := item.Health; h != nil {
+		health = &queueHealthBody{
+			Slow: h.Slow, Reason: h.Reason, DownloadRate: h.DownloadRate, ETASeconds: h.ETASeconds,
+			TrackerKnown: h.TrackerKnown, TrackerSeeders: h.TrackerSeeders, ConnectedSeeds: h.ConnectedSeeds,
+			CheckedAt: h.CheckedAt,
+		}
+	}
+	var season *int
+	if item.SeasonNumber >= 0 {
+		season = &item.SeasonNumber
+	}
 	return &queueItemBody{
+		Health:           health,
+		SeasonNumber:     season,
 		GrabID:           item.GrabID,
 		SeriesID:         item.SeriesID,
 		EpisodeID:        item.EpisodeID,

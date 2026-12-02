@@ -90,6 +90,11 @@ interface ManualSearchModalProps {
   // API values when omitted, which is correct for non-anime series.
   displaySeasonNumber?: number;
   displayEpisodeNumber?: number;
+  // replacing marks a search opened to swap out a slow download: the
+  // window says so, and onGrabbed (which removes the old download) runs
+  // after a successful grab.
+  replacing?: boolean;
+  onGrabbed?: () => void;
   onClose: () => void;
 }
 
@@ -100,6 +105,8 @@ export default function ManualSearchModal({
   episodeId,
   displaySeasonNumber,
   displayEpisodeNumber,
+  replacing,
+  onGrabbed,
   onClose,
 }: ManualSearchModalProps) {
   const { data, isLoading, isError, error, refetch, isFetching } = useSearchReleases(
@@ -230,6 +237,10 @@ export default function ManualSearchModal({
           );
         } else {
           toast.success(isSeasonPack ? "Season pack sent to download client" : "Release sent to download client");
+        }
+        if (onGrabbed) {
+          onGrabbed();
+          return;
         }
         if (shouldCloseOnGrab()) {
           onClose();
@@ -481,6 +492,12 @@ export default function ManualSearchModal({
           >
             {pendingIndexers.map((o) => o.indexer_name).join(", ")} did not respond after several
             attempts — they may be down. Use Search Again to retry.
+          </div>
+        )}
+
+        {replacing && (
+          <div role="note" style={{ margin: "12px 20px 0", fontSize: 12, color: "var(--color-warning)" }}>
+            Grabbing a release here replaces the current download and deletes what it has downloaded so far.
           </div>
         )}
 
