@@ -24,6 +24,15 @@ type indexerBody struct {
 	Settings  json.RawMessage `json:"settings"  doc:"Plugin-specific settings (URL, API key, etc.)"`
 	CreatedAt time.Time       `json:"created_at"`
 	UpdatedAt time.Time       `json:"updated_at"`
+	// SeedAccuracy is set on the list when the indexer's seed counts
+	// have been compared with trackers.
+	SeedAccuracy *seedAccuracyBody `json:"seed_accuracy,omitempty"`
+}
+
+type seedAccuracyBody struct {
+	Samples    int     `json:"samples"    doc:"Releases whose listed seed count was compared with trackers in the last 60 days"`
+	Ratio      float64 `json:"ratio"      doc:"Tracker-reported seeds per listed seed; 0.4 means it lists two and a half times what is there"`
+	Discounted bool    `json:"discounted" doc:"True when unchecked seed counts from this indexer are scaled down by ratio"`
 }
 
 type indexerInput struct {
@@ -121,9 +130,13 @@ func RegisterIndexerRoutes(api huma.API, svc *indexer.Service) {
 		if err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to list indexers", err)
 		}
+		accuracy := svc.SeedAccuracy(ctx)
 		bodies := make([]*indexerBody, len(configs))
 		for i, c := range configs {
 			bodies[i] = indexerToBody(c)
+			if a, ok := accuracy[c.ID]; ok {
+				bodies[i].SeedAccuracy = &seedAccuracyBody{Samples: a.Samples, Ratio: a.Ratio(), Discounted: a.Inflates()}
+			}
 		}
 		return &indexerListOutput{Body: bodies}, nil
 	})

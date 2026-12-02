@@ -24,6 +24,10 @@ type GrabRequest struct {
 	// (triggered by scheduled episode search). Controls whether the stall
 	// watcher triggers automatic re-search on failure.
 	Source string
+	// UncheckedSeeds is the indexer's listed seed count for a release
+	// that was not checked with trackers; 0 when it was checked. It is
+	// compared with what the download finds (see SeedAccuracy).
+	UncheckedSeeds int
 }
 
 // GrabHistory returns the grab history for a series, newest first.
@@ -81,6 +85,7 @@ func (s *Service) CreateGrab(ctx context.Context, req GrabRequest) (db.GrabHisto
 		})
 	}
 
+	s.NoteAdvertisedSeeds(ctx, req.IndexerID, req.Release.GUID, req.UncheckedSeeds)
 	return row, nil
 }
 

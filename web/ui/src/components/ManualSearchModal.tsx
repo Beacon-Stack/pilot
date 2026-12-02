@@ -228,6 +228,11 @@ export default function ManualSearchModal({
       episode_id: episodeId,
       season_number: seasonNumber,
       override,
+      unchecked_seeds: release.seeds_verified
+        ? undefined
+        : release.seeds_estimated
+          ? release.advertised_seeds
+          : release.seeds,
     }, {
       onSuccess: () => {
         const isSeasonPack = episodeNumber === undefined;

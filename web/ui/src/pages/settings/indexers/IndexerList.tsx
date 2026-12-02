@@ -9,7 +9,7 @@ import {
   useDeleteIndexer,
   useTestIndexer,
 } from "@/api/indexers";
-import type { IndexerConfig } from "@/types";
+import type { IndexerConfig, SeedAccuracy } from "@/types";
 import type { IndexerRequest, TestResult } from "@/api/indexers";
 import { inputStyle, labelStyle, fieldStyle } from "@/lib/styles";
 
@@ -270,6 +270,35 @@ function RowActions({ indexer, onEdit }: { indexer: IndexerConfig; onEdit: () =>
 
 // Badge
 
+// SeedAccuracyNote says how an indexer's listed seed counts have held up
+// against trackers.
+function SeedAccuracyNote({ accuracy }: { accuracy?: SeedAccuracy }) {
+  if (!accuracy || accuracy.samples === 0) {
+    return (
+      <span style={{ color: "var(--color-text-muted)" }} title="No release from this indexer has been compared with trackers yet.">
+        Not measured
+      </span>
+    );
+  }
+  const pct = Math.round(accuracy.ratio * 100);
+  const checked = `${accuracy.samples} release${accuracy.samples === 1 ? "" : "s"} compared with trackers in the last 60 days.`;
+  if (accuracy.discounted) {
+    return (
+      <span
+        style={{ color: "var(--color-warning)" }}
+        title={`Trackers report about ${pct}% of the seeders this indexer lists. ${checked} Its unchecked counts are scaled down to match.`}
+      >
+        Lists too many ({pct}% real)
+      </span>
+    );
+  }
+  return (
+    <span style={{ color: "var(--color-text-secondary)" }} title={`Trackers report about ${pct}% of the seeders this indexer lists. ${checked}`}>
+      {pct >= 75 ? "Reliable" : "Runs high"} ({pct}% real)
+    </span>
+  );
+}
+
 function KindBadge({ kind }: { kind: string }) {
   const isUsenet = kind === "newznab";
   return (
@@ -316,7 +345,7 @@ export default function IndexerList() {
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
               <thead>
                 <tr style={{ borderBottom: "1px solid var(--color-border-subtle)" }}>
-                  {["Name", "Protocol", "Priority", "Status", ""].map((h) => (
+                  {["Name", "Protocol", "Priority", "Seed counts", "Status", ""].map((h) => (
                     <th key={h} style={{ textAlign: "left", padding: "10px 16px", fontSize: 11, fontWeight: 600, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--color-text-muted)", whiteSpace: "nowrap" }}>{h}</th>
                   ))}
                 </tr>
@@ -327,6 +356,9 @@ export default function IndexerList() {
                     <td style={{ padding: "0 16px", height: 52, color: "var(--color-text-primary)", fontWeight: 500 }}>{cfg.name}</td>
                     <td style={{ padding: "0 16px", height: 52 }}><KindBadge kind={cfg.kind} /></td>
                     <td style={{ padding: "0 16px", height: 52, color: "var(--color-text-secondary)" }}>{cfg.priority}</td>
+                    <td style={{ padding: "0 16px", height: 52, fontSize: 12, whiteSpace: "nowrap" }}>
+                      <SeedAccuracyNote accuracy={cfg.seed_accuracy} />
+                    </td>
                     <td style={{ padding: "0 16px", height: 52 }}>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: cfg.enabled ? "var(--color-success)" : "var(--color-text-muted)" }}>
                         <span style={{ width: 6, height: 6, borderRadius: "50%", background: cfg.enabled ? "var(--color-success)" : "var(--color-text-muted)", flexShrink: 0 }} />

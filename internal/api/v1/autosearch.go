@@ -31,6 +31,15 @@ import (
 // them, and the check costs a round of tracker requests.
 const maxAutoSeedChecks = 40
 
+// uncheckedSeeds is the indexer's listed seed count for a release whose
+// count was not checked with trackers, and 0 for one that was.
+func uncheckedSeeds(r indexer.SearchResult) int {
+	if r.SeedsVerified {
+		return 0
+	}
+	return r.ListedSeeds()
+}
+
 type autoSearchDeps struct {
 	ShowSvc       *show.Service
 	IndexerSvc    *indexer.Service
@@ -241,12 +250,13 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 	// watcher uses this to decide whether to auto-re-search on later
 	// failure ("auto_search" yes; "manual_research" or anything else no).
 	row, err := indexerSvc.CreateGrab(ctx, indexer.GrabRequest{
-		SeriesID:     p.SeriesID,
-		EpisodeID:    p.EpisodeID,
-		SeasonNumber: p.Season,
-		Release:      release,
-		IndexerID:    best.IndexerID,
-		Source:       source,
+		SeriesID:       p.SeriesID,
+		EpisodeID:      p.EpisodeID,
+		SeasonNumber:   p.Season,
+		Release:        release,
+		IndexerID:      best.IndexerID,
+		Source:         source,
+		UncheckedSeeds: uncheckedSeeds(best),
 	})
 	if err != nil {
 		return nil, huma.NewError(http.StatusInternalServerError, "failed to record grab", err)

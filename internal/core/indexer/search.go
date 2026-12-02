@@ -43,6 +43,10 @@ type SearchResult struct {
 	// figure, which is then kept in AdvertisedSeeds.
 	SeedsVerified   bool
 	AdvertisedSeeds int
+	// SeedsEstimated is true when Seeds is the indexer's figure scaled
+	// down by its record of inflating seed counts (see SeedAccuracy);
+	// the listed figure is then in AdvertisedSeeds.
+	SeedsEstimated bool
 }
 
 // Service manages indexer configuration and search orchestration.

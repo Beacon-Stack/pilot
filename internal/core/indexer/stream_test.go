@@ -36,6 +36,11 @@ func (q streamQuerier) ListEnabledIndexers(context.Context) ([]db.IndexerConfig,
 	return q.rows, nil
 }
 
+// No indexer in these tests has a seed-accuracy record.
+func (q streamQuerier) ListIndexerSeedAccuracy(context.Context, string) ([]db.ListIndexerSeedAccuracyRow, error) {
+	return nil, nil
+}
+
 func (q streamQuerier) ListEnabledReleaseProfiles(context.Context) ([]db.ReleaseProfile, error) {
 	return nil, nil
 }

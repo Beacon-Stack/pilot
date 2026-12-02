@@ -38,6 +38,7 @@ func (s *Service) ApplyVerifiedSeeds(ctx context.Context, results []SearchResult
 		}
 	}
 	applyVerifiedSeeds(results, verified, minByIndexer)
+	s.recordSeedChecks(ctx, results)
 }
 
 func applyVerifiedSeeds(results []SearchResult, verified map[string]VerifiedSeeds, minByIndexer map[string]int) {
@@ -47,10 +48,11 @@ func applyVerifiedSeeds(results []SearchResult, verified map[string]VerifiedSeed
 		if !ok {
 			continue
 		}
-		if !r.SeedsVerified {
+		// An estimated row already holds the listed figure there.
+		if !r.SeedsVerified && !r.SeedsEstimated {
 			r.AdvertisedSeeds = r.Seeds
 		}
-		r.SeedsVerified = true
+		r.SeedsVerified, r.SeedsEstimated = true, false
 		r.Seeds, r.Peers = v.Seeders, v.Leechers
 
 		kept := r.FilterReasons[:0:0]

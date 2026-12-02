@@ -336,6 +336,7 @@ func run() error {
 	showSvc.SetRecycler(recycleSvc)
 	qualityDefSvc := quality.NewDefinitionService(queries)
 	queueSvc := queue.NewService(queries, downloaderSvc, bus, logger)
+	queueSvc.SetSeedRecorder(indexerSvc)
 	// Failed downloads: blocklist + request a re-search (all clients).
 	queueSvc.SetFailureHandler(failedgrab.New(blocklistSvc, bus, logger))
 	remotePathSvc := remotepath.NewService(queries)
