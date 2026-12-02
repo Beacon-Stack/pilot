@@ -3,7 +3,54 @@ import { useQueue, useRemoveFromQueue } from "@/api/queue";
 import { formatBytes, formatDate } from "@/lib/utils";
 import PageHeader from "@/components/PageHeader";
 import PendingReleases from "./PendingReleases";
-import type { QueueItem } from "@/types";
+import type { QueueItem, QueueHealth } from "@/types";
+import ManualSearchModal from "@/components/ManualSearchModal";
+import { useEpisode } from "@/api/series";
+
+// roughDuration renders seconds as "40 minutes", "9 hours" or "3 days".
+function roughDuration(seconds: number): string {
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 90) return `${Math.max(1, minutes)} minute${minutes === 1 ? "" : "s"}`;
+  const hours = Math.round(seconds / 3600);
+  if (hours < 48) return `${hours} hours`;
+  return `${Math.round(hours / 24)} days`;
+}
+
+// healthLine is the one-line reading under a download's progress bar:
+// speed, time left, and how many of the reported seeders are connected.
+function healthLine(h: QueueHealth): string {
+  const parts = [`${formatBytes(h.download_rate)}/s`];
+  if (h.eta_seconds) parts.push(`about ${roughDuration(h.eta_seconds)} left`);
+  parts.push(
+    h.tracker_known
+      ? `connected to ${h.connected_seeds} of ${h.tracker_seeders} seeders`
+      : `connected to ${h.connected_seeds} seeders`,
+  );
+  return parts.join(" · ");
+}
+
+// SwapWindow is the release search opened from a slow download, for the
+// same episode or season pack. Grabbing a release there removes the slow
+// download, with what it has downloaded so far.
+function SwapWindow({ item, onClose }: { item: QueueItem; onClose: () => void }) {
+  const { data: episode, isLoading } = useEpisode(item.episode_id ?? "");
+  const remove = useRemoveFromQueue();
+  if (item.episode_id && isLoading) return null;
+  return (
+    <ManualSearchModal
+      seriesId={item.series_id}
+      seasonNumber={episode?.season_number ?? item.season_number}
+      episodeNumber={episode?.episode_number}
+      episodeId={item.episode_id}
+      replacing
+      onGrabbed={() => {
+        remove.mutate({ id: item.id, deleteFiles: true });
+        onClose();
+      }}
+      onClose={onClose}
+    />
+  );
+}
 
 function progressPct(item: QueueItem): number {
   if (!item.size || item.size === 0) return 0;
@@ -103,13 +150,15 @@ function StatusBadge({ status }: { status: string }) {
 function QueueRow({ item, isLast }: { item: QueueItem; isLast: boolean }) {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(false);
+  const [swapping, setSwapping] = useState(false);
+  const health = item.status === "downloading" ? item.health : undefined;
   const remove = useRemoveFromQueue();
 
   const pct = progressPct(item);
 
   function handleRemove() {
     remove.mutate(
-      { id: item.grab_id, deleteFiles },
+      { id: item.id, deleteFiles },
       { onSuccess: () => setConfirmRemove(false) }
     );
   }
@@ -225,6 +274,32 @@ function QueueRow({ item, isLast }: { item: QueueItem; isLast: boolean }) {
               {item.release_title}
             </span>
             <ProgressBar pct={pct} status={item.status} />
+            {health && (
+              <div style={{ fontSize: 11, color: "var(--color-text-muted)" }}>{healthLine(health)}</div>
+            )}
+            {health?.slow && (
+              <div
+                role="alert"
+                style={{ fontSize: 12, color: "var(--color-warning)", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}
+              >
+                <span>Slow download. {health.reason}</span>
+                <button
+                  onClick={() => setSwapping(true)}
+                  style={{
+                    background: "transparent",
+                    border: "1px solid var(--color-warning)",
+                    borderRadius: 5,
+                    padding: "2px 10px",
+                    fontSize: 12,
+                    color: "var(--color-warning)",
+                    cursor: "pointer",
+                  }}
+                >
+                  Find a faster release
+                </button>
+              </div>
+            )}
+            {swapping && <SwapWindow item={item} onClose={() => setSwapping(false)} />}
           </div>
         </td>
 
@@ -427,7 +502,7 @@ export default function Queue() {
             <tbody>
               {items.map((item, idx) => (
                 <QueueRow
-                  key={item.grab_id}
+                  key={item.id}
                   item={item}
                   isLast={idx === items.length - 1}
                 />

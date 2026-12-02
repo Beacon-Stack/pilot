@@ -206,7 +206,7 @@ function DownloadingRail({ idx }: { idx: Map<string, Series> }) {
               const pct = progressPct(item);
               return (
                 <tr
-                  key={(item as unknown as { id?: string }).id ?? item.grab_id}
+                  key={item.id}
                   style={{
                     borderBottom:
                       i === items.length - 1

@@ -319,9 +319,11 @@ export interface QualityDefinitionUpdate {
 // Queue
 
 export interface QueueItem {
-  grab_id: string;
+  id: string; // grab history UUID
   series_id: string;
   episode_id?: string;
+  // The season a pack covers; absent for single episodes.
+  season_number?: number;
   release_title: string;
   protocol: string;
   size: number;
@@ -330,6 +332,22 @@ export interface QueueItem {
   client_item_id: string;
   download_client_id: string;
   grabbed_at: string;
+  // Set once the download has been measured, for download clients that
+  // report speed and swarm (Haul).
+  health?: QueueHealth;
+}
+
+export interface QueueHealth {
+  // True when the download would take many hours at its current speed.
+  slow: boolean;
+  reason?: string;
+  download_rate: number; // bytes per second
+  eta_seconds?: number; // absent when it isn't moving
+  // False when no tracker answered, so tracker_seeders means nothing.
+  tracker_known: boolean;
+  tracker_seeders: number;
+  connected_seeds: number;
+  checked_at: string;
 }
 
 // Calendar
