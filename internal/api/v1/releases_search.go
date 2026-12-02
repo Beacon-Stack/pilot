@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -15,8 +16,10 @@ import (
 
 	"github.com/beacon-stack/pilot/internal/core/blocklist"
 	"github.com/beacon-stack/pilot/internal/core/decision"
+	"github.com/beacon-stack/pilot/internal/core/downloader"
 	"github.com/beacon-stack/pilot/internal/core/indexer"
 	"github.com/beacon-stack/pilot/internal/core/quality"
+	"github.com/beacon-stack/pilot/internal/core/seedcheck"
 	"github.com/beacon-stack/pilot/internal/core/show"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/pkg/plugin"
@@ -246,6 +249,30 @@ func (rs *releaseSearch) checkBlocklist(ctx context.Context, results []indexer.S
 }
 
 // list turns a (partial or final) search snapshot into the response body.
+// maxInteractiveSeedChecks is how many of the best-ranked releases get
+// their seed counts checked for a search someone is watching.
+const maxInteractiveSeedChecks = 50
+
+// verifySeeds returns snap narrowed to the releases for this search, with
+// the best-ranked ones' advertised seed counts swapped for what trackers
+// report (asked through Haul). With no Haul to ask, or a failed check,
+// the indexers' counts stay.
+func (rs *releaseSearch) verifySeeds(ctx context.Context, snap indexer.Snapshot, indexerSvc *indexer.Service, downloaderSvc *downloader.Service) indexer.Snapshot {
+	if downloaderSvc == nil {
+		return snap
+	}
+	results := filterByEpisode(snap.Results, rs.series.Title, rs.series.AlternateTitles, rs.season, rs.episode, rs.absolute, rs.tvdbToAbs)
+	_, _, err := seedcheck.NewService(downloaderSvc).VerifyResults(ctx, indexerSvc, results, maxInteractiveSeedChecks, nil)
+	if err != nil {
+		if !errors.Is(err, seedcheck.ErrUnavailable) {
+			slog.Warn("search: seed check failed, showing the indexers' counts", "series_id", rs.series.ID, "error", err)
+		}
+		return snap
+	}
+	snap.Results = results
+	return snap
+}
+
 func (rs *releaseSearch) list(ctx context.Context, snap indexer.Snapshot) releaseListBody {
 	// Only the requested series and season/episode.
 	results := filterByEpisode(snap.Results, rs.series.Title, rs.series.AlternateTitles, rs.season, rs.episode, rs.absolute, rs.tvdbToAbs)
@@ -302,7 +329,7 @@ func (rs *releaseSearch) list(ctx context.Context, snap indexer.Snapshot) releas
 // streamReleases runs the search and writes one JSON line per update:
 // everything found so far, then a last line with done=true. Updates
 // that arrive while a line is being written are coalesced into the next.
-func streamReleases(hctx huma.Context, indexerSvc *indexer.Service, rs *releaseSearch) {
+func streamReleases(hctx huma.Context, indexerSvc *indexer.Service, downloaderSvc *downloader.Service, rs *releaseSearch) {
 	ctx := hctx.Context()
 	hctx.SetHeader("Content-Type", "application/x-ndjson")
 	hctx.SetHeader("Cache-Control", "no-store")
@@ -353,6 +380,18 @@ func streamReleases(hctx huma.Context, indexerSvc *indexer.Service, rs *releaseS
 				return
 			}
 		case snap := <-done:
+			if downloaderSvc != nil && len(snap.Results) > 0 && ctx.Err() == nil {
+				// Show everything found while the trackers are asked.
+				checking := rs.list(ctx, snap)
+				checking.Done, checking.CheckingSeeds = false, true
+				if err := enc.Encode(checking); err != nil {
+					return
+				}
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				snap = rs.verifySeeds(ctx, snap, indexerSvc, downloaderSvc)
+			}
 			_ = send(snap)
 			return
 		}

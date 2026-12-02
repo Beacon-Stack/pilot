@@ -484,6 +484,12 @@ export default function ManualSearchModal({
           </div>
         )}
 
+        {!nothingYet && !isError && streaming && data?.checking_seeds && (
+          <div role="status" style={{ margin: "12px 20px 0", fontSize: 12, color: "var(--color-text-muted)" }}>
+            Checking seed counts with trackers…
+          </div>
+        )}
+
         {/* Results so far, with the indexers still being waited on. */}
         {!nothingYet && !isError && waitingOn.length > 0 && (
           <div

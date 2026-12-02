@@ -1,4 +1,4 @@
-import { Download, Wifi, HardDrive, AlertTriangle, History } from "lucide-react";
+import { Download, Wifi, HardDrive, AlertTriangle, History, BadgeCheck } from "lucide-react";
 import type { ReleaseResult } from "@/types";
 import { filterReasonLabel } from "@/api/language";
 
@@ -16,6 +16,17 @@ function formatAge(days: number): string {
   const months = Math.floor(days / 30);
   if (months < 12) return `${months}mo`;
   return `${Math.floor(months / 12)}y`;
+}
+
+// seedsTitle is the hover text for a row's seed count: whether trackers
+// confirmed it just now or it is only what the indexer listed.
+function seedsTitle(release: ReleaseResult, healthLabel: string): string {
+  const counts = `${release.seeds} seeders / ${release.peers} peers`;
+  if (release.seeds_verified) {
+    return `${counts}, checked with trackers just now (the indexer listed ${release.advertised_seeds ?? 0}). ${healthLabel}`;
+  }
+  if (release.protocol !== "torrent") return `${counts}. ${healthLabel}`;
+  return `${counts}, as listed by the indexer (not checked). ${healthLabel}`;
 }
 
 function seedHealth(seeds: number): { color: string; label: string } {
@@ -287,14 +298,22 @@ export default function ReleaseRow({ release, onGrab, isGrabbing }: ReleaseRowPr
           color: health.color,
           whiteSpace: "nowrap",
         }}
-        title={`${release.seeds} seeders / ${release.peers} peers — ${health.label}`}
+        title={seedsTitle(release, health.label)}
       >
         <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-          {release.protocol === "torrent"
-            ? <Wifi size={12} strokeWidth={1.5} />
-            : <HardDrive size={12} strokeWidth={1.5} />
-          }
+          {release.protocol !== "torrent" ? (
+            <HardDrive size={12} strokeWidth={1.5} />
+          ) : release.seeds_verified ? (
+            <BadgeCheck size={13} strokeWidth={1.75} aria-label="Checked with trackers" />
+          ) : (
+            <Wifi size={12} strokeWidth={1.5} />
+          )}
           {release.seeds}
+          {release.seeds_verified && release.advertised_seeds !== release.seeds && (
+            <span style={{ fontWeight: 400, color: "var(--color-text-muted)", textDecoration: "line-through" }}>
+              {release.advertised_seeds ?? 0}
+            </span>
+          )}
         </span>
       </td>
 
