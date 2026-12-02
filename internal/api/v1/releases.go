@@ -35,11 +35,15 @@ type releaseBody struct {
 	Peers       int    `json:"peers,omitempty"`
 	// SeedsVerified is true when seeds and peers are what trackers
 	// reported just now; the indexer's figure is then in advertised_seeds.
-	SeedsVerified   bool           `json:"seeds_verified,omitempty"`
-	AdvertisedSeeds int            `json:"advertised_seeds,omitempty"`
-	AgeDays         float64        `json:"age_days,omitempty"`
-	Quality         plugin.Quality `json:"quality"`
-	QualityScore    int            `json:"quality_score"`
+	SeedsVerified   bool `json:"seeds_verified,omitempty"`
+	AdvertisedSeeds int  `json:"advertised_seeds,omitempty"`
+	// SeedsEstimated is true when seeds is the indexer's figure scaled
+	// down by its record of inflating seed counts; advertised_seeds
+	// holds what it listed.
+	SeedsEstimated bool           `json:"seeds_estimated,omitempty"`
+	AgeDays        float64        `json:"age_days,omitempty"`
+	Quality        plugin.Quality `json:"quality"`
+	QualityScore   int            `json:"quality_score"`
 	// PackType classifies the release as "season", "multi_episode", "episode",
 	// or "" (unknown). Used by the interactive search UI to group, filter,
 	// and badge releases. Mirrors indexer.SearchResult.PackType.
@@ -167,6 +171,10 @@ type grabReleaseBody struct {
 	// before grabbing. Used by the grayed-row "override and grab anyway"
 	// button in the interactive search UI.
 	Override bool `json:"override,omitempty"`
+	// UncheckedSeeds is the indexer's seed count for a release whose
+	// count was not checked with trackers. It is compared with what the
+	// download finds, to learn how far the indexer can be trusted.
+	UncheckedSeeds int `json:"unchecked_seeds,omitempty"`
 }
 
 type grabOutput struct {
@@ -233,6 +241,7 @@ func indexerResultToReleaseBody(r indexer.SearchResult) *releaseBody {
 		Peers:           r.Peers,
 		SeedsVerified:   r.SeedsVerified,
 		AdvertisedSeeds: r.AdvertisedSeeds,
+		SeedsEstimated:  r.SeedsEstimated,
 		AgeDays:         r.AgeDays,
 		Quality:         q,
 		QualityScore:    q.Score(),
@@ -369,12 +378,13 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, showSvc *s
 		// failure — the user picked this release deliberately, they own
 		// the decision if it turns out to be dead.
 		row, err := indexerSvc.CreateGrab(ctx, indexer.GrabRequest{
-			SeriesID:     input.SeriesID,
-			EpisodeID:    input.Body.EpisodeID,
-			SeasonNumber: input.Body.SeasonNumber,
-			Release:      release,
-			IndexerID:    input.Body.IndexerID,
-			Source:       "interactive",
+			SeriesID:       input.SeriesID,
+			EpisodeID:      input.Body.EpisodeID,
+			SeasonNumber:   input.Body.SeasonNumber,
+			Release:        release,
+			IndexerID:      input.Body.IndexerID,
+			Source:         "interactive",
+			UncheckedSeeds: input.Body.UncheckedSeeds,
 		})
 		if err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to record grab", err)

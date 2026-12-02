@@ -228,12 +228,13 @@ func runRSSSync(
 		// Record the grab in history. Source is "auto_search" so stall
 		// detection is allowed to auto-re-search on failure.
 		grab, grabErr := idxSvc.CreateGrab(ctx, indexer.GrabRequest{
-			SeriesID:     matched.ID,
-			EpisodeID:    ep.ID,
-			SeasonNumber: sn,
-			Release:      rel.Release,
-			IndexerID:    rel.IndexerID,
-			Source:       "auto_search",
+			SeriesID:       matched.ID,
+			EpisodeID:      ep.ID,
+			SeasonNumber:   sn,
+			Release:        rel.Release,
+			IndexerID:      rel.IndexerID,
+			Source:         "auto_search",
+			UncheckedSeeds: rel.ListedSeeds(),
 		})
 		if grabErr != nil {
 			logger.Warn("rss_sync: could not record grab history",

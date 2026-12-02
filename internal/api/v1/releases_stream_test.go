@@ -87,6 +87,10 @@ type streamTestQuerier struct {
 func (q streamTestQuerier) ListEnabledIndexers(context.Context) ([]db.IndexerConfig, error) {
 	return q.rows, nil
 }
+func (q streamTestQuerier) ListIndexerSeedAccuracy(context.Context, string) ([]db.ListIndexerSeedAccuracyRow, error) {
+	return nil, nil
+}
+
 func (q streamTestQuerier) ListEnabledReleaseProfiles(context.Context) ([]db.ReleaseProfile, error) {
 	return nil, nil
 }

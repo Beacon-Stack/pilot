@@ -59,3 +59,39 @@ func TestApplyVerifiedSeeds(t *testing.T) {
 		t.Fatalf("a release trackers didn't answer about must be untouched, got %+v", unchecked)
 	}
 }
+
+func TestApplySeedDiscount(t *testing.T) {
+	accuracy := map[string]SeedAccuracy{
+		"inflator": {Samples: 20, Advertised: 1000, Verified: 250},
+		"honest":   {Samples: 20, Advertised: 1000, Verified: 950},
+		"new":      {Samples: 3, Advertised: 100, Verified: 10},
+	}
+	mk := func(guid, idx string, seeds int) SearchResult {
+		return SearchResult{Release: plugin.Release{GUID: guid, Seeds: seeds}, IndexerID: idx}
+	}
+	results := []SearchResult{
+		mk("a", "inflator", 80), mk("b", "honest", 80), mk("c", "new", 80), mk("d", "unknown", 80),
+		{Release: plugin.Release{GUID: "e", Seeds: 9}, IndexerID: "inflator", SeedsVerified: true, AdvertisedSeeds: 80},
+	}
+	applySeedDiscount(results, accuracy)
+	applySeedDiscount(results, accuracy) // a second pass must not discount again
+
+	a := results[0]
+	if a.Seeds != 20 || !a.SeedsEstimated || a.AdvertisedSeeds != 80 || a.ListedSeeds() != 80 {
+		t.Fatalf("inflator's release = %+v, want 20 estimated from 80 listed", a)
+	}
+	for _, r := range results[1:4] {
+		if r.Seeds != 80 || r.SeedsEstimated || r.ListedSeeds() != 80 {
+			t.Fatalf("%s (%s) should be untouched, got %+v", r.GUID, r.IndexerID, r)
+		}
+	}
+	if e := results[4]; e.Seeds != 9 || e.SeedsEstimated {
+		t.Fatalf("a tracker-checked count must not be discounted, got %+v", e)
+	}
+
+	// A later tracker check replaces the estimate and keeps the listed figure.
+	applyVerifiedSeeds(results[:1], map[string]VerifiedSeeds{"a": {Seeders: 31}}, nil)
+	if a := results[0]; a.Seeds != 31 || a.SeedsEstimated || !a.SeedsVerified || a.AdvertisedSeeds != 80 {
+		t.Fatalf("after a check = %+v, want 31 verified with 80 listed", a)
+	}
+}

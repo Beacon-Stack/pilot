@@ -139,6 +139,14 @@ type IndexerConfig struct {
 	MinSeeders int64  `json:"minSeeders"`
 }
 
+type IndexerSeedCheck struct {
+	IndexerID   string `json:"indexerId"`
+	ReleaseGuid string `json:"releaseGuid"`
+	Advertised  int64  `json:"advertised"`
+	Verified    *int64 `json:"verified"`
+	CheckedAt   string `json:"checkedAt"`
+}
+
 type Library struct {
 	ID                      string  `json:"id"`
 	Name                    string  `json:"name"`

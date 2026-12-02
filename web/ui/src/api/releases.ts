@@ -98,6 +98,9 @@ interface GrabReleaseInput {
   // When true, removes the release from the blocklist before grabbing.
   // Sent by the "override and grab anyway" button on grayed (filtered) rows.
   override?: boolean;
+  // The indexer's listed seed count, for a release that was not checked
+  // with trackers. The server compares it with what the download finds.
+  unchecked_seeds?: number;
 }
 
 export function useGrabRelease(seriesId: string) {

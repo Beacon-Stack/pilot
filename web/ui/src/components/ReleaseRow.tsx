@@ -26,6 +26,9 @@ function seedsTitle(release: ReleaseResult, healthLabel: string): string {
     return `${counts}, checked with trackers just now (the indexer listed ${release.advertised_seeds ?? 0}). ${healthLabel}`;
   }
   if (release.protocol !== "torrent") return `${counts}. ${healthLabel}`;
+  if (release.seeds_estimated) {
+    return `About ${release.seeds} seeders: the indexer listed ${release.advertised_seeds ?? 0}, and its counts have run high against trackers. Not checked. ${healthLabel}`;
+  }
   return `${counts}, as listed by the indexer (not checked). ${healthLabel}`;
 }
 
@@ -308,8 +311,9 @@ export default function ReleaseRow({ release, onGrab, isGrabbing }: ReleaseRowPr
           ) : (
             <Wifi size={12} strokeWidth={1.5} />
           )}
+          {release.seeds_estimated ? "~" : ""}
           {release.seeds}
-          {release.seeds_verified && release.advertised_seeds !== release.seeds && (
+          {(release.seeds_verified || release.seeds_estimated) && release.advertised_seeds !== release.seeds && (
             <span style={{ fontWeight: 400, color: "var(--color-text-muted)", textDecoration: "line-through" }}>
               {release.advertised_seeds ?? 0}
             </span>

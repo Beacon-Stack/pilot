@@ -120,6 +120,7 @@ type finisher struct {
 	minByIndexer map[string]int
 	profiles     *releaseprofile.Matcher
 	language     *language.Preference
+	accuracy     map[string]SeedAccuracy
 }
 
 func (s *Service) newFinisher(ctx context.Context, rows []db.IndexerConfig) finisher {
@@ -130,6 +131,7 @@ func (s *Service) newFinisher(ctx context.Context, rows []db.IndexerConfig) fini
 	if s.q == nil {
 		return f
 	}
+	f.accuracy = s.SeedAccuracy(ctx)
 	// A load failure tags nothing: a database hiccup must not empty
 	// every search.
 	if m, err := releaseprofile.LoadMatcher(ctx, s.q); err == nil {
@@ -146,6 +148,9 @@ func (s *Service) newFinisher(ctx context.Context, rows []db.IndexerConfig) fini
 }
 
 func (f finisher) apply(results []SearchResult) {
+	// Scale down seed counts from indexers known to inflate them, before
+	// anything that reads seeds.
+	applySeedDiscount(results, f.accuracy)
 	sort.Slice(results, func(i, j int) bool {
 		return searchResultLess(results[i], results[j])
 	})

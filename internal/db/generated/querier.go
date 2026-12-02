@@ -146,6 +146,7 @@ type Querier interface {
 	ListImportExclusions(ctx context.Context) ([]ImportExclusion, error)
 	ListImportListConfigs(ctx context.Context) ([]ImportListConfig, error)
 	ListIndexerConfigs(ctx context.Context) ([]IndexerConfig, error)
+	ListIndexerSeedAccuracy(ctx context.Context, checkedAt string) ([]ListIndexerSeedAccuracyRow, error)
 	ListLibraries(ctx context.Context) ([]Library, error)
 	ListManagedQualityProfiles(ctx context.Context) ([]QualityProfile, error)
 	ListMediaServerConfigs(ctx context.Context) ([]MediaServerConfig, error)
@@ -182,13 +183,21 @@ type Querier interface {
 	ListUnmappedFolders(ctx context.Context) ([]UnmappedFolder, error)
 	ListUnmappedFoldersByLibrary(ctx context.Context, libraryID string) ([]UnmappedFolder, error)
 	MarkGrabRemoved(ctx context.Context, id string) error
+	// A grabbed release whose seed count could not be checked beforehand.
+	// SetObservedSeeds fills in the other half once it is downloading.
+	NoteAdvertisedSeeds(ctx context.Context, arg NoteAdvertisedSeedsParams) error
 	// Bookkeeping for automatic import retry, written alongside
 	// SetGrabImportState. content_path is only overwritten with a non-empty
 	// value; min_attempts lets a hard failure exhaust the retry budget.
 	NoteGrabImportAttempt(ctx context.Context, arg NoteGrabImportAttemptParams) error
 	PruneActivities(ctx context.Context, createdAt string) error
+	PruneIndexerSeedChecks(ctx context.Context, checkedAt string) error
 	QualityProfileInUse(ctx context.Context, arg QualityProfileInUseParams) (int64, error)
+	// A release whose advertised and tracker-reported seed counts are both
+	// known. A later check of the same release replaces the earlier one.
+	RecordIndexerSeedCheck(ctx context.Context, arg RecordIndexerSeedCheckParams) error
 	SetGrabImportState(ctx context.Context, arg SetGrabImportStateParams) error
+	SetObservedSeeds(ctx context.Context, arg SetObservedSeedsParams) error
 	SetSeriesExternalIDs(ctx context.Context, arg SetSeriesExternalIDsParams) error
 	SetSetting(ctx context.Context, arg SetSettingParams) error
 	SetUnmappedFolderIgnored(ctx context.Context, arg SetUnmappedFolderIgnoredParams) error
