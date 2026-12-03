@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/mediamanagement"
 	"github.com/beacon-stack/pilot/internal/core/recyclebin"
 	"github.com/beacon-stack/pilot/internal/core/renamer"
+	"github.com/beacon-stack/pilot/internal/core/subtitles"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/diskspace"
 	"github.com/beacon-stack/pilot/internal/events"
@@ -91,6 +93,44 @@ type Service struct {
 	animeR    AbsoluteEpisodeResolver
 	blocklist *blocklist.Service // nil-able; hard failures blocklist the release
 	recycle   *recyclebin.Service
+	subs      *subtitles.Client // nil-able; tells Morse about imported and replaced files
+}
+
+// SetSubtitles makes the importer tell the subtitle service about each
+// file it imports or replaces.
+func (s *Service) SetSubtitles(c *subtitles.Client) { s.subs = c }
+
+// requestSubtitles asks the subtitle service to keep a just-imported
+// file subtitled. sourcePath is where the file came from: its name is
+// usually the release name, which is what subtitles are matched on.
+func (s *Service) requestSubtitles(ctx context.Context, fileID, episodeID, seriesID, destPath, sourcePath string) {
+	if s.subs == nil {
+		return
+	}
+	series, err := s.q.GetSeries(ctx, seriesID)
+	if err != nil {
+		return
+	}
+	ep, err := s.q.GetEpisode(ctx, episodeID)
+	if err != nil {
+		return
+	}
+	v := subtitles.Video{
+		FileID: fileID, Path: destPath, Episode: true,
+		Title: series.Title, Year: int(series.Year),
+		Season: int(ep.SeasonNumber), Number: int(ep.EpisodeNumber), EpisodeTitle: ep.Title,
+		ReleaseName: strings.TrimSuffix(filepath.Base(sourcePath), filepath.Ext(sourcePath)),
+	}
+	if series.TmdbID > 0 {
+		v.TMDBID = strconv.FormatInt(series.TmdbID, 10)
+	}
+	if series.TvdbID != nil && *series.TvdbID > 0 {
+		v.TVDBID = strconv.FormatInt(*series.TvdbID, 10)
+	}
+	if series.ImdbID != nil {
+		v.IMDBID = *series.ImdbID
+	}
+	s.subs.Imported(v)
 }
 
 // NewService creates a new Service. animeR may be nil; anime files named
@@ -591,8 +631,9 @@ func (s *Service) AttachFile(ctx context.Context, episodeID, seriesID, filePath 
 
 		now := time.Now().UTC().Format(time.RFC3339)
 
+		fileID := uuid.New().String()
 		if _, err := s.q.CreateEpisodeFile(ctx, db.CreateEpisodeFileParams{
-			ID:          uuid.New().String(),
+			ID:          fileID,
 			EpisodeID:   episodeID,
 			SeriesID:    seriesID,
 			Path:        destPath,
@@ -607,6 +648,7 @@ func (s *Service) AttachFile(ctx context.Context, episodeID, seriesID, filePath 
 		// The new file is in place and recorded: retire any other file
 		// this episode had (an upgrade to a different filename).
 		s.removeReplacedFiles(ctx, episodeID, seriesID, destPath)
+		s.requestSubtitles(ctx, fileID, episodeID, seriesID, destPath, filePath)
 	}
 
 	// Mark the episode as having a file.  Fetch current values first so we
@@ -681,6 +723,9 @@ func (s *Service) removeReplacedFiles(ctx context.Context, episodeID, seriesID, 
 		if err := s.q.DeleteEpisodeFile(ctx, f.ID); err != nil {
 			s.logger.Warn("import: removing replaced file record", "episode_file_id", f.ID, "error", err)
 		}
+		// Its subtitles were named for the old file; the new file gets
+		// its own.
+		s.subs.Removed(f.ID, true)
 	}
 }
 
