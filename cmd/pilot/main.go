@@ -78,6 +78,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/show"
 	"github.com/beacon-stack/pilot/internal/core/stallwatcher"
 	"github.com/beacon-stack/pilot/internal/core/stats"
+	"github.com/beacon-stack/pilot/internal/core/subtitles"
 	"github.com/beacon-stack/pilot/internal/core/unmapped"
 	"github.com/beacon-stack/pilot/internal/db"
 	dbgen "github.com/beacon-stack/pilot/internal/db/generated"
@@ -404,6 +405,24 @@ func run() error {
 	}
 	if pulseIntegration != nil {
 		defer pulseIntegration.Close()
+	}
+
+	// Subtitles: Morse, when the Pulse this app is connected to has one.
+	if pulseIntegration != nil && pulseIntegration.Client != nil {
+		subs := subtitles.New("pilot", func(ctx context.Context) (subtitles.Endpoint, bool, error) {
+			found, err := pulseIntegration.Client.DiscoverByCapability(ctx, subtitles.Capability)
+			if err != nil {
+				return subtitles.Endpoint{}, false, err
+			}
+			for _, svc := range found {
+				if svc.Status == "online" && svc.APIURL != "" {
+					return subtitles.Endpoint{URL: svc.APIURL, APIKey: svc.APIKey}, true, nil
+				}
+			}
+			return subtitles.Endpoint{}, false, nil
+		}, nil, logger)
+		importerSvc.SetSubtitles(subs)
+		showSvc.SetSubtitles(subs)
 	}
 
 	// Notifications

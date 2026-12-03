@@ -94,6 +94,7 @@ func (s *Service) DeleteFile(ctx context.Context, fileID string, deleteFromDisk 
 	if err := s.q.DeleteEpisodeFile(ctx, fileID); err != nil {
 		return fmt.Errorf("delete episode_file record %q: %w", fileID, err)
 	}
+	s.subs.Removed(fileID, deleteFromDisk)
 
 	// Clear has_file on the associated episode.
 	ep, err := s.q.GetEpisode(ctx, f.EpisodeID)
@@ -219,6 +220,7 @@ func (s *Service) RenameFiles(ctx context.Context, seriesID string, settings Ren
 			}
 
 			s.logger.Info("renamed episode file", "old", f.Path, "new", newPath)
+			s.subs.Moved(f.Path, newPath)
 
 			// Subtitles follow their episode. Never overwrite: an existing
 			// target is reported and the subtitle stays where it is.

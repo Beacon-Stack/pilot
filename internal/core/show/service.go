@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/beacon-stack/pilot/internal/core/subtitles"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/events"
 	"github.com/beacon-stack/pilot/internal/metadata/tmdbtv"
@@ -167,7 +168,12 @@ type Service struct {
 	bus     *events.Bus
 	logger  *slog.Logger
 	recycle Recycler
+	subs    *subtitles.Client // nil-able; tells Morse about renamed and deleted files
 }
+
+// SetSubtitles makes the service tell the subtitle service when a file
+// is renamed or deleted.
+func (s *Service) SetSubtitles(c *subtitles.Client) { s.subs = c }
 
 // NewService creates a new Service. meta may be nil; methods that require it
 // will return ErrMetadataNotConfigured. anime may be nil; when nil, no anime
