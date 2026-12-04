@@ -89,6 +89,8 @@ interface AddSeriesInput {
   monitored: boolean;
   monitor_type: string;
   series_type: string;
+  /** Search in the background for the monitored episodes that have already aired. */
+  search_for_missing?: boolean;
 }
 
 export function useAddSeries() {
