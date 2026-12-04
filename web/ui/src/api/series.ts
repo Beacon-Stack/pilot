@@ -148,7 +148,27 @@ export function useUpdateSeasonMonitored(seriesId: string) {
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["series", seriesId, "seasons"] });
+      // The season's episodes take its monitored state.
+      void qc.invalidateQueries({ queryKey: ["series", seriesId, "episodes"] });
     },
+  });
+}
+
+interface SearchMissingResult {
+  queued: number;
+  message: string;
+}
+
+// useSearchMissing queues a background search for a series' monitored
+// episodes that have aired and have no file: one season's, or with no
+// season the whole series'.
+export function useSearchMissing(seriesId: string) {
+  return useMutation({
+    mutationFn: (season?: number) =>
+      apiFetch<SearchMissingResult>(`/series/${seriesId}/search-missing`, {
+        method: "POST",
+        body: JSON.stringify(season === undefined ? {} : { season }),
+      }),
   });
 }
 

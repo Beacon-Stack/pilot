@@ -1,7 +1,7 @@
 import { useState, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { ArrowLeft, Tv, CheckCircle2, RefreshCw, CalendarPlus } from "lucide-react";
-import { useSeriesDetail, useSeasons, useCours, useUpdateCourMonitored, useEpisodes, useUpdateSeries, useUpdateEpisodeMonitored, useUpdateSeasonMonitored, useRefreshSeriesMetadata } from "@/api/series";
+import { useSeriesDetail, useSeasons, useCours, useUpdateCourMonitored, useEpisodes, useUpdateSeries, useUpdateEpisodeMonitored, useRefreshSeriesMetadata } from "@/api/series";
 import { useSeriesHaulHistory, useReimportFromHaul, useSeriesGrabHistory, useReimportGrab } from "@/api/haul";
 import type { HaulRecord, SeriesGrabHistoryItem } from "@/api/haul";
 import { useEpisodeFiles, useLibraryScan } from "@/api/episode-files";
@@ -12,6 +12,7 @@ import { formatBytes } from "@/lib/utils";
 import { toast } from "sonner";
 import type { Episode, EpisodeFile, Season } from "@/types";
 
+import { useMonitorSeason } from "./useMonitorSeason";
 import SeasonPills from "./SeasonPills";
 import SeasonHeader from "./SeasonHeader";
 import type { EpisodeFilter } from "./SeasonHeader";
@@ -94,7 +95,7 @@ function SeasonEpisodeList({
   fetchSeasonNumber,
   filterEpisodeIDs,
   displayEpisodeOffset,
-  onMonitorOverride,
+  onMonitor,
   onReimport,
   onReimportGrab,
 }: {
@@ -128,9 +129,9 @@ function SeasonEpisodeList({
   // offset=47, so the user sees "3x01" instead of "3x48". Search and
   // grab calls still use the underlying TMDB-relative episode number.
   displayEpisodeOffset?: number;
-  // onMonitorOverride replaces the default season-monitor mutation.
-  // For cours we hit the cour endpoint instead of the season endpoint.
-  onMonitorOverride?: (monitored: boolean) => void;
+  // onMonitor switches the season's monitoring. For a cour it goes to
+  // the cour endpoint instead of the season endpoint.
+  onMonitor: (monitored: boolean) => void;
   onReimport?: (infoHash: string) => void;
   onReimportGrab?: (grabId: string) => void;
 }) {
@@ -146,7 +147,6 @@ function SeasonEpisodeList({
     return episodesAll.filter((ep: Episode) => filterEpisodeIDs.has(ep.id));
   }, [episodesAll, filterEpisodeIDs]);
   const updateEpMonitored = useUpdateEpisodeMonitored(seriesId);
-  const updateSeasonMonitored = useUpdateSeasonMonitored(seriesId);
   const [filter, setFilter] = useState<EpisodeFilter>("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
@@ -253,13 +253,7 @@ function SeasonEpisodeList({
         totalSize={totalSize > 0 ? formatBytes(totalSize) : ""}
         filter={filter}
         onFilterChange={setFilter}
-        onToggleMonitor={() => {
-          if (onMonitorOverride) {
-            onMonitorOverride(!season.monitored);
-          } else {
-            updateSeasonMonitored.mutate({ seasonId: season.id, monitored: !season.monitored });
-          }
-        }}
+        onToggleMonitor={() => onMonitor(!season.monitored)}
         onInteractiveSearch={() => onSearch({ seriesId, seasonNumber: apiSeasonNumber, displaySeasonNumber: season.season_number })}
         onAutoSearchSeason={() => onAutoSearch({ seriesId, seasonNumber: apiSeasonNumber, displaySeasonNumber: season.season_number })}
         isAutoSearching={isAutoSearching}
@@ -344,7 +338,7 @@ export default function SeriesDetail() {
   const { data: cours } = useCours(id ?? "", isAnime);
   const updateSeries = useUpdateSeries(id ?? "");
   const refreshMetadata = useRefreshSeriesMetadata(id ?? "");
-  const updateSeasonMonitored = useUpdateSeasonMonitored(id ?? "");
+  const monitorSeason = useMonitorSeason(id ?? "", series?.monitored ?? false);
   const updateCourMonitored = useUpdateCourMonitored(id ?? "");
   const libraryScan = useLibraryScan();
   const [searchTarget, setSearchTarget] = useState<SearchTarget | null>(null);
@@ -635,7 +629,8 @@ export default function SeriesDetail() {
                   const tvdbSeason = parseInt(seasonId.slice(5), 10);
                   updateCourMonitored.mutate({ tvdbSeason, monitored });
                 } else {
-                  updateSeasonMonitored.mutate({ seasonId, monitored });
+                  const season = seasons?.find((s) => s.id === seasonId);
+                  if (season) monitorSeason(season, monitored);
                 }
               }}
             />
@@ -656,7 +651,13 @@ export default function SeriesDetail() {
               fetchSeasonNumber={useCourMode ? courMetaByCour.get(selectedSeason.season_number)?.tmdbSeason : undefined}
               filterEpisodeIDs={useCourMode ? courEpisodeIDsByCour.get(selectedSeason.season_number) : undefined}
               displayEpisodeOffset={useCourMode ? courMetaByCour.get(selectedSeason.season_number)?.episodeOffset : undefined}
-              onMonitorOverride={useCourMode ? (monitored) => updateCourMonitored.mutate({ tvdbSeason: selectedSeason.season_number, monitored }) : undefined}
+              onMonitor={(monitored) => {
+                if (useCourMode) {
+                  updateCourMonitored.mutate({ tvdbSeason: selectedSeason.season_number, monitored });
+                } else {
+                  monitorSeason(selectedSeason, monitored);
+                }
+              }}
               onReimport={(infoHash) => reimport.mutate(infoHash)}
               onReimportGrab={(grabId) => reimportGrab.mutate(grabId)}
             />
