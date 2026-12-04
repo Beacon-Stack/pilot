@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/events"
 	"github.com/beacon-stack/pilot/internal/metadata/tmdbtv"
 )
 
@@ -108,6 +109,9 @@ func (s *Service) RefreshMetadata(ctx context.Context, seriesID string) (Series,
 // A new season is monitored when the series monitors new seasons
 // (specials never are), and a new episode is monitored when its season
 // is. Nothing is removed: a season or episode TMDB has dropped stays.
+//
+// New monitored episodes of a monitored series that have only just aired
+// are searched for in the background.
 func (s *Service) RefreshEpisodes(ctx context.Context, seriesID string) ([]Episode, error) {
 	if s.meta == nil {
 		return nil, ErrMetadataNotConfigured
@@ -213,7 +217,55 @@ func (s *Service) RefreshEpisodes(ctx context.Context, seriesID string) ([]Episo
 	}
 	s.logger.Info("refresh: episodes added",
 		"series_id", seriesID, "title", series.Title, "episodes", len(added))
+	if series.Monitored {
+		s.requestSearch(ctx, seriesID, recentlyAired(added, time.Now()))
+	}
 	return added, nil
+}
+
+// recentAirWindow is how far back a newly added episode may have aired
+// and still be searched for when it is added. TMDB often lists an episode
+// only around the day it airs, after its release has been and gone from
+// the indexers' feeds; anything older is back catalogue, which is
+// searched when the user asks.
+const recentAirWindow = 14 * 24 * time.Hour
+
+// recentlyAired returns the monitored episodes that aired within
+// recentAirWindow of now, or air by tomorrow (an air date has no time
+// zone, so tomorrow's may already be out).
+func recentlyAired(episodes []Episode, now time.Time) []Episode {
+	var out []Episode
+	for _, ep := range episodes {
+		if !ep.Monitored || ep.AirDate == "" {
+			continue
+		}
+		aired, err := time.Parse("2006-01-02", ep.AirDate)
+		if err != nil {
+			continue
+		}
+		if aired.Before(now.Add(-recentAirWindow)) || aired.After(now.Add(24*time.Hour)) {
+			continue
+		}
+		out = append(out, ep)
+	}
+	return out
+}
+
+// requestSearch asks for the given episodes of a series to be searched
+// for in the background.
+func (s *Service) requestSearch(ctx context.Context, seriesID string, episodes []Episode) {
+	if s.bus == nil || len(episodes) == 0 {
+		return
+	}
+	ids := make([]string, len(episodes))
+	for i, ep := range episodes {
+		ids[i] = ep.ID
+	}
+	s.bus.Publish(ctx, events.Event{
+		Type:   events.TypeSearchRequested,
+		ShowID: seriesID,
+		Data:   map[string]any{"episode_ids": ids},
+	})
 }
 
 // sortTitle returns a normalised sort key by stripping common leading articles.

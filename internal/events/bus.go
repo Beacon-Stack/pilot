@@ -19,6 +19,7 @@ const (
 	TypeGrabStalled       Type = "grab_stalled"         // stallwatcher auto-blocklisted a grab
 	TypeGrabStalledGaveUp Type = "grab_stalled_gave_up" // stall retry circuit breaker hit
 	TypeAutoSearchRetry   Type = "auto_search_retry"    // stallwatcher asks the scheduler to re-search
+	TypeSearchRequested   Type = "search_requested"     // episodes that just became wanted should be searched
 	TypeDownloadDone      Type = "download_done"
 	TypeImportComplete    Type = "import_complete"
 	TypeImportFailed      Type = "import_failed"

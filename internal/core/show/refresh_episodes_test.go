@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/events"
 	"github.com/beacon-stack/pilot/internal/metadata/tmdbtv"
 )
 
@@ -293,5 +295,124 @@ func TestRefreshEpisodes_Errors(t *testing.T) {
 	}
 	if got := len(storedEpisodes(t, q, series.ID)); got != 1 {
 		t.Errorf("stored %d episodes after failed refreshes, want the original 1", got)
+	}
+}
+
+func TestRecentlyAired(t *testing.T) {
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+	eps := []Episode{
+		{ID: "today", AirDate: "2026-12-04", Monitored: true},
+		{ID: "tomorrow", AirDate: "2026-12-05", Monitored: true},
+		{ID: "two-weeks", AirDate: "2026-11-21", Monitored: true},
+		{ID: "too-old", AirDate: "2026-11-19", Monitored: true},
+		{ID: "next-week", AirDate: "2026-12-11", Monitored: true},
+		{ID: "unmonitored", AirDate: "2026-12-04", Monitored: false},
+		{ID: "no-date", Monitored: true},
+		{ID: "bad-date", AirDate: "soon", Monitored: true},
+	}
+	var got []string
+	for _, ep := range recentlyAired(eps, now) {
+		got = append(got, ep.ID)
+	}
+	want := []string{"today", "tomorrow", "two-weeks"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
+// searchRequests collects the TypeSearchRequested events a bus publishes.
+func searchRequests(bus *events.Bus) chan events.Event {
+	ch := make(chan events.Event, 8)
+	bus.Subscribe(func(_ context.Context, e events.Event) {
+		if e.Type == events.TypeSearchRequested {
+			ch <- e
+		}
+	})
+	return ch
+}
+
+func TestRefreshEpisodes_RequestsASearchForRecentlyAiredEpisodes(t *testing.T) {
+	today := time.Now().UTC().Format("2006-01-02")
+	meta := &seasonsMeta{seasons: map[int][]tmdbtv.EpisodeDetail{1: episodes(1, 1)}}
+	q := openTestDB(t)
+	libraryID, _ := seedLibraryWithProfile(t, q)
+	bus := events.New(discardLogger())
+	requests := searchRequests(bus)
+	svc := NewService(q, meta, nil, bus, discardLogger())
+	ctx := context.Background()
+	series, err := svc.Add(ctx, AddRequest{TMDBID: 42, LibraryID: libraryID, Monitored: true, MonitorType: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// TMDB now has an old episode, one that aired today and one for next year.
+	meta.seasons[1] = []tmdbtv.EpisodeDetail{
+		{SeasonNumber: 1, EpisodeNumber: 1, Title: "Episode", AirDate: "2024-01-01"},
+		{SeasonNumber: 1, EpisodeNumber: 2, Title: "Old", AirDate: "2024-01-08"},
+		{SeasonNumber: 1, EpisodeNumber: 3, Title: "Fresh", AirDate: today},
+		{SeasonNumber: 1, EpisodeNumber: 4, Title: "Upcoming", AirDate: "2099-01-01"},
+	}
+	if _, err := svc.RefreshEpisodes(ctx, series.ID); err != nil {
+		t.Fatal(err)
+	}
+	fresh := storedEpisodes(t, q, series.ID)[[2]int{1, 3}]
+
+	select {
+	case e := <-requests:
+		ids, _ := e.Data["episode_ids"].([]string)
+		if e.ShowID != series.ID || len(ids) != 1 || ids[0] != fresh.ID {
+			t.Errorf("request = series %q episodes %v, want series %q and only S01E03 (%s)", e.ShowID, ids, series.ID, fresh.ID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no search was requested for the episode that aired today")
+	}
+}
+
+func TestRefreshEpisodes_RequestsNoSearchWhenNothingIsWanted(t *testing.T) {
+	today := time.Now().UTC().Format("2006-01-02")
+	fresh := tmdbtv.EpisodeDetail{SeasonNumber: 1, EpisodeNumber: 2, Title: "Fresh", AirDate: today}
+
+	for name, prepare := range map[string]func(t *testing.T, svc *Service, q *db.Queries, series Series){
+		"series unmonitored": func(t *testing.T, svc *Service, _ *db.Queries, series Series) {
+			if _, err := svc.Update(context.Background(), series.ID, UpdateRequest{Monitored: false}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"season unmonitored": func(t *testing.T, svc *Service, q *db.Queries, series Series) {
+			if err := svc.UpdateSeasonMonitored(context.Background(), storedSeasons(t, q, series.ID)[1].ID, false); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			meta := &seasonsMeta{seasons: map[int][]tmdbtv.EpisodeDetail{1: episodes(1, 1)}}
+			q := openTestDB(t)
+			libraryID, _ := seedLibraryWithProfile(t, q)
+			bus := events.New(discardLogger())
+			requests := searchRequests(bus)
+			svc := NewService(q, meta, nil, bus, discardLogger())
+			ctx := context.Background()
+			series, err := svc.Add(ctx, AddRequest{TMDBID: 42, LibraryID: libraryID, Monitored: true, MonitorType: "all"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			prepare(t, svc, q, series)
+
+			meta.seasons[1] = append(episodes(1, 1), fresh)
+			added, err := svc.RefreshEpisodes(ctx, series.ID)
+			if err != nil || len(added) != 1 {
+				t.Fatalf("added %d episodes (err %v), want 1", len(added), err)
+			}
+			select {
+			case e := <-requests:
+				t.Errorf("a search was requested: %+v", e)
+			case <-time.After(200 * time.Millisecond):
+			}
+		})
 	}
 }

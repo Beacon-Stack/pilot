@@ -366,6 +366,8 @@ func run() error {
 	// Re-search after the stall watcher or failed-download handler
 	// blocklists a dead automatic grab.
 	bus.Subscribe(apiv1.NewAutoSearchRetryHandler(showSvc, indexerSvc, downloaderSvc, blocklistSvc, qualitySvc, logger))
+	// Search for episodes a metadata refresh found after they aired.
+	bus.Subscribe(apiv1.NewSearchRequestHandler(queries, showSvc, indexerSvc, downloaderSvc, blocklistSvc, qualitySvc, logger))
 
 	// Scheduler
 	sched := scheduler.New(logger)
