@@ -26,6 +26,8 @@ export interface Series {
   monitor_type: string;
   network?: string;
   monitored: boolean;
+  /** Whether a season announced after the series was added starts out monitored. */
+  monitor_new_seasons: boolean;
   library_id: string;
   quality_profile_id: string;
   path?: string;

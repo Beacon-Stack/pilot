@@ -1,6 +1,6 @@
 import { useState, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { ArrowLeft, Tv, CheckCircle2, RefreshCw } from "lucide-react";
+import { ArrowLeft, Tv, CheckCircle2, RefreshCw, CalendarPlus } from "lucide-react";
 import { useSeriesDetail, useSeasons, useCours, useUpdateCourMonitored, useEpisodes, useUpdateSeries, useUpdateEpisodeMonitored, useUpdateSeasonMonitored, useRefreshSeriesMetadata } from "@/api/series";
 import { useSeriesHaulHistory, useReimportFromHaul, useSeriesGrabHistory, useReimportGrab } from "@/api/haul";
 import type { HaulRecord, SeriesGrabHistoryItem } from "@/api/haul";
@@ -536,6 +536,24 @@ export default function SeriesDetail() {
                   {series.monitored ? <><CheckCircle2 size={15} /> Monitored</> : <><Tv size={15} /> Monitor</>}
                 </button>
                 <button
+                  // monitored goes along because the update sets it from the body.
+                  onClick={() => updateSeries.mutate({ monitored: series.monitored, monitor_new_seasons: !series.monitor_new_seasons })}
+                  aria-pressed={series.monitor_new_seasons}
+                  title={series.monitor_new_seasons
+                    ? "A season announced later is monitored when it appears. Click to stop."
+                    : "A season announced later is left unmonitored. Click to monitor new seasons."}
+                  style={{
+                    display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 12px",
+                    border: "1px solid var(--color-border-default)", borderRadius: 6,
+                    background: series.monitor_new_seasons ? "var(--color-accent-muted)" : "none",
+                    cursor: "pointer", fontSize: 13, fontWeight: 500,
+                    color: series.monitor_new_seasons ? "var(--color-accent)" : "var(--color-text-secondary)",
+                  }}
+                >
+                  <CalendarPlus size={15} />
+                  {series.monitor_new_seasons ? "New Seasons Monitored" : "New Seasons Ignored"}
+                </button>
+                <button
                   onClick={() => libraryScan.mutate()}
                   disabled={libraryScan.isPending}
                   style={{
@@ -551,9 +569,12 @@ export default function SeriesDetail() {
                 <button
                   onClick={() => {
                     refreshMetadata.mutate(undefined, {
-                      onSuccess: (s) => toast.success(
-                        `Metadata refreshed${(s.alternate_titles?.length ?? 0) > 0 ? ` · ${s.alternate_titles!.length} alternate title${s.alternate_titles!.length === 1 ? "" : "s"}` : ""}`
-                      ),
+                      onSuccess: (s) => {
+                        const added = s.episode_count - series.episode_count;
+                        toast.success(added > 0
+                          ? `Metadata refreshed · ${added} new episode${added === 1 ? "" : "s"}`
+                          : "Metadata refreshed");
+                      },
                       onError: (e) => toast.error((e as Error).message),
                     });
                   }}
@@ -564,7 +585,7 @@ export default function SeriesDetail() {
                     background: "none", cursor: "pointer", fontSize: 13, fontWeight: 500,
                     color: "var(--color-text-secondary)", opacity: refreshMetadata.isPending ? 0.6 : 1,
                   }}
-                  title="Re-fetch series metadata from TMDB (incl. alternate titles)"
+                  title="Re-fetch the series, its seasons and its episodes from TMDB"
                 >
                   <RefreshCw size={15} style={{ animation: refreshMetadata.isPending ? "spin 1s linear infinite" : "none" }} />
                   Refresh Metadata
