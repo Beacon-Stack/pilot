@@ -19,6 +19,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/show"
 	"github.com/beacon-stack/pilot/internal/core/wanted"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/parser"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 )
 
@@ -59,6 +60,32 @@ type autoSearchParams struct {
 	Episode   int
 	EpisodeID string
 	Source    string
+	// Packs narrows the releases considered by whether they are season
+	// packs. The zero value considers both.
+	Packs packMode
+}
+
+// packMode says whether a search may pick a season pack.
+type packMode int
+
+const (
+	packsAllowed packMode = iota // packs and single episodes alike
+	packsOnly                    // a whole season is wanted: nothing smaller will do
+	packsNever                   // one episode is wanted: a pack would re-download the rest
+)
+
+// filterPacks keeps the releases mode allows.
+func filterPacks(results []indexer.SearchResult, mode packMode) []indexer.SearchResult {
+	if mode == packsAllowed {
+		return results
+	}
+	kept := make([]indexer.SearchResult, 0, len(results))
+	for _, r := range results {
+		if parser.Parse(r.Title).EpisodeInfo.IsSeasonPack == (mode == packsOnly) {
+			kept = append(kept, r)
+		}
+	}
+	return kept
 }
 
 // pickBestViable returns the release to grab from viable, which is in
@@ -125,6 +152,7 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 
 	// Filter results to only include the requested series and season/episode.
 	results := filterByEpisode(snap.Results, series.Title, series.AlternateTitles, p.Season, p.Episode, absoluteEp, tvdbToAbs)
+	results = filterPacks(results, p.Packs)
 
 	// Check the best-ranked releases' seed counts with trackers (through
 	// Haul), so a release whose seeders have gone is tagged and skipped.

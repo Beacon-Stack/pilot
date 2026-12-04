@@ -6,23 +6,15 @@ import { useDiscoverSeries } from "@/api/discover";
 import { useAddSeries, tmdbPosterURL } from "@/api/series";
 import { useLibraries } from "@/api/libraries";
 import { useQualityProfiles } from "@/api/quality";
-import { apiFetch } from "@/api/client";
 import Modal from "@beacon-shared/Modal";
 import ManualSearchModal from "@/components/ManualSearchModal";
 import type { Series } from "@/types";
 
-type AddAction = "none" | "interactive" | "auto";
+type AddAction = "none" | "interactive";
 
-// Season-1 search default for newly-added series — mirrors Sonarr's
-// "search on add" semantic. Further per-season searches happen from the
-// series detail page once the user lands there.
+// The season the interactive search opens on after an add. Other seasons
+// are searched from the series page.
 const SEARCH_ON_ADD_SEASON = 1;
-
-interface AutoSearchResponse {
-  result: "grabbed" | "no_match";
-  release_title?: string;
-  reason?: string;
-}
 
 const MONITOR_TYPES = [
   { value: "all", label: "All Episodes" },
@@ -42,8 +34,10 @@ const SERIES_TYPES = [
 
 // Add Series Modal
 // Preserves the full add form from the old AddSeriesDrawer: library, quality
-// profile, monitor type, series type, and monitored. The chosen action
-// (none/interactive/auto) is carried through and handled by the page.
+// profile, monitor type, series type, and monitored. A plain add can also
+// ask for the series' missing episodes to be searched for; an interactive
+// add leaves the picking to the user. The chosen action is carried
+// through and handled by the page.
 
 function QuickAddSeriesModal({
   series,
@@ -65,14 +59,15 @@ function QuickAddSeriesModal({
   const [monitorType, setMonitorType] = useState("all");
   const [seriesType, setSeriesType] = useState("standard");
   const [monitored, setMonitored] = useState(true);
+  const [searchForMissing, setSearchForMissing] = useState(true);
+  // Only a monitored series is searched, and an interactive add searches by hand.
+  const canSearch = monitored && action === "none";
+  const willSearch = canSearch && searchForMissing;
 
   // Set defaults when data loads.
   if (libraries?.length && !libraryId) setLibraryId(libraries[0].id);
 
-  const submitLabel =
-    action === "interactive" ? "Add & Interactive Search"
-    : action === "auto" ? "Add & Auto Search"
-    : "Add Series";
+  const submitLabel = action === "interactive" ? "Add & Interactive Search" : "Add Series";
 
   function handleAdd() {
     if (!libraryId) { toast.error("Select a library first"); return; }
@@ -84,10 +79,13 @@ function QuickAddSeriesModal({
         monitored,
         monitor_type: monitorType,
         series_type: seriesType,
+        search_for_missing: willSearch,
       },
       {
         onSuccess: (added: Series) => {
-          toast.success(`${series.title} added to library`);
+          toast.success(willSearch
+            ? `${series.title} added to library. Searching for missing episodes.`
+            : `${series.title} added to library`);
           onAdded(added.id, action);
         },
         onError: (err) => {
@@ -174,6 +172,21 @@ function QuickAddSeriesModal({
             <input type="checkbox" checked={monitored} onChange={(e) => setMonitored(e.target.checked)} style={{ accentColor: "var(--color-accent)" }} />
             Start monitoring immediately
           </label>
+          {action === "none" && (
+            <label
+              title="Looks for every monitored episode that has already aired and grabs the best release for each. Without this, only episodes released from now on are picked up."
+              style={{ display: "flex", alignItems: "center", gap: 8, cursor: canSearch ? "pointer" : "not-allowed", fontSize: 13, color: "var(--color-text-secondary)", opacity: canSearch ? 1 : 0.5 }}
+            >
+              <input
+                type="checkbox"
+                checked={willSearch}
+                disabled={!canSearch}
+                onChange={(e) => setSearchForMissing(e.target.checked)}
+                style={{ accentColor: "var(--color-accent)" }}
+              />
+              Search for missing episodes
+            </label>
+          )}
         </div>
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 20 }}>
@@ -226,35 +239,10 @@ export default function DiscoverDetailPage() {
   const { data: series, isLoading, error } = useDiscoverSeries(Number(tmdbId) || 0);
   const [pendingAction, setPendingAction] = useState<AddAction | null>(null);
   const [manualSearchFor, setManualSearchFor] = useState<{ seriesId: string } | null>(null);
-  const [autoBusy, setAutoBusy] = useState(false);
-
-  async function runAutoSearch(seriesId: string) {
-    setAutoBusy(true);
-    try {
-      const res = await apiFetch<AutoSearchResponse>(
-        `/series/${seriesId}/auto-search`,
-        { method: "POST", body: JSON.stringify({ season: SEARCH_ON_ADD_SEASON }) }
-      );
-      if (res.result === "grabbed") {
-        toast.success(`Grabbed: ${res.release_title ?? "release"}`);
-      } else {
-        toast.info(res.reason ?? "No suitable release found for season 1");
-      }
-    } catch (err) {
-      toast.error((err as Error).message);
-    } finally {
-      setAutoBusy(false);
-    }
-  }
-
   function handleAdded(seriesId: string, action: AddAction) {
     setPendingAction(null);
     if (action === "interactive") {
       setManualSearchFor({ seriesId });
-      return;
-    }
-    if (action === "auto") {
-      void runAutoSearch(seriesId);
     }
   }
 
@@ -381,23 +369,6 @@ export default function DiscoverDetailPage() {
                 }}
               >
                 Interactive Search
-              </button>
-              <button
-                onClick={() => setPendingAction("auto")}
-                disabled={autoBusy}
-                style={{
-                  padding: "7px 14px",
-                  borderRadius: 6,
-                  border: "1px solid var(--color-border-default)",
-                  background: "var(--color-bg-elevated)",
-                  color: "var(--color-text-secondary)",
-                  fontSize: 13,
-                  fontWeight: 500,
-                  cursor: autoBusy ? "not-allowed" : "pointer",
-                  opacity: autoBusy ? 0.6 : 1,
-                }}
-              >
-                {autoBusy ? "Searching…" : "Auto Search"}
               </button>
             </div>
           )}

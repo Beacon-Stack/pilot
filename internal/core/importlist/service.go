@@ -415,6 +415,7 @@ func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 				Monitored:        cfg.Monitor,
 				MonitorType:      cfg.MonitorType,
 				SeriesType:       "standard",
+				SearchForMissing: cfg.SearchOnAdd && searchCount < maxSearchOnAdd,
 			})
 			if addErr != nil {
 				if errors.Is(addErr, show.ErrAlreadyExists) {
@@ -429,9 +430,8 @@ func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 			result.SeriesAdded++
 			existingSet[tmdbID] = true
 
-			if cfg.SearchOnAdd && searchCount < maxSearchOnAdd {
+			if cfg.SearchOnAdd && cfg.Monitor {
 				searchCount++
-				// Search-on-add is not yet implemented; will be wired when autosearch is available.
 			}
 		}
 	}
