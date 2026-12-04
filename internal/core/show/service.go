@@ -51,22 +51,25 @@ type Series struct {
 	IMDBID string
 	// TVDBID is TheTVDB's id, which most indexers match shows by. 0 when
 	// unknown (not looked up yet, or TMDB has none).
-	TVDBID              int
-	Title               string
-	SortTitle           string
-	Year                int
-	Overview            string
-	RuntimeMinutes      int
-	Genres              []string
-	PosterURL           string
-	FanartURL           string
-	Status              string
-	SeriesType          string
-	MonitorType         string
-	Network             string
-	AirTime             string
-	Certification       string
-	Monitored           bool
+	TVDBID         int
+	Title          string
+	SortTitle      string
+	Year           int
+	Overview       string
+	RuntimeMinutes int
+	Genres         []string
+	PosterURL      string
+	FanartURL      string
+	Status         string
+	SeriesType     string
+	MonitorType    string
+	Network        string
+	AirTime        string
+	Certification  string
+	Monitored      bool
+	// MonitorNewSeasons is whether a season that appears after the series
+	// was added starts out monitored.
+	MonitorNewSeasons   bool
 	LibraryID           string
 	QualityProfileID    string
 	Path                string
@@ -128,6 +131,8 @@ type UpdateRequest struct {
 	QualityProfileID string
 	SeriesType       string
 	Path             string
+	// MonitorNewSeasons is left as stored when nil.
+	MonitorNewSeasons *bool
 }
 
 // ListRequest carries filter and pagination options for listing series.
@@ -303,6 +308,7 @@ func (s *Service) Add(ctx context.Context, req AddRequest) (Series, error) {
 		AirTime:             nil,
 		Certification:       nil,
 		Monitored:           req.Monitored,
+		MonitorNewSeasons:   monitorsNewSeasons(monitorType),
 		LibraryID:           req.LibraryID,
 		QualityProfileID:    qualityProfileID,
 		Path:                nil,
@@ -417,6 +423,18 @@ func (s *Service) Add(ctx context.Context, req AddRequest) (Series, error) {
 
 	s.logger.Info("series added", "id", seriesID, "title", detail.Title, "tmdb_id", detail.ID)
 	return result, nil
+}
+
+// monitorsNewSeasons reports whether a series added with the given monitor
+// strategy wants the seasons that come out later. The strategies that pick
+// out a fixed part of the series (its pilot, its first season, what is
+// already on disk, nothing) don't.
+func monitorsNewSeasons(monitorType string) bool {
+	switch monitorType {
+	case "none", "pilot", "first_season", "existing":
+		return false
+	}
+	return true
 }
 
 // applyMonitorType sets episode and season monitored flags according to the
@@ -673,6 +691,17 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Ser
 		return Series{}, fmt.Errorf("update series: %w", err)
 	}
 
+	if req.MonitorNewSeasons != nil && *req.MonitorNewSeasons != row.MonitorNewSeasons {
+		row, err = s.q.SetSeriesMonitorNewSeasons(ctx, db.SetSeriesMonitorNewSeasonsParams{
+			MonitorNewSeasons: *req.MonitorNewSeasons,
+			UpdatedAt:         now,
+			ID:                id,
+		})
+		if err != nil {
+			return Series{}, fmt.Errorf("update monitor new seasons: %w", err)
+		}
+	}
+
 	return s.buildSeries(ctx, row)
 }
 
@@ -907,6 +936,7 @@ func rowToSeries(row db.Series) (Series, error) {
 		AirTime:             deref(row.AirTime),
 		Certification:       deref(row.Certification),
 		Monitored:           row.Monitored,
+		MonitorNewSeasons:   row.MonitorNewSeasons,
 		LibraryID:           row.LibraryID,
 		QualityProfileID:    row.QualityProfileID,
 		Path:                deref(row.Path),

@@ -199,6 +199,7 @@ type Querier interface {
 	SetGrabImportState(ctx context.Context, arg SetGrabImportStateParams) error
 	SetObservedSeeds(ctx context.Context, arg SetObservedSeedsParams) error
 	SetSeriesExternalIDs(ctx context.Context, arg SetSeriesExternalIDsParams) error
+	SetSeriesMonitorNewSeasons(ctx context.Context, arg SetSeriesMonitorNewSeasonsParams) (Series, error)
 	SetSetting(ctx context.Context, arg SetSettingParams) error
 	SetUnmappedFolderIgnored(ctx context.Context, arg SetUnmappedFolderIgnoredParams) error
 	SumEpisodeFileSize(ctx context.Context) (interface{}, error)

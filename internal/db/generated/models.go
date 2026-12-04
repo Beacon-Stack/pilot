@@ -290,6 +290,7 @@ type Series struct {
 	MetadataRefreshedAt *string `json:"metadataRefreshedAt"`
 	AlternateTitles     string  `json:"alternateTitles"`
 	TvdbID              *int64  `json:"tvdbId"`
+	MonitorNewSeasons   bool    `json:"monitorNewSeasons"`
 }
 
 type Setting struct {

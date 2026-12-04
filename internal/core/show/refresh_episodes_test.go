@@ -1,0 +1,297 @@
+package show
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/metadata/tmdbtv"
+)
+
+// seasonsMeta is a MetadataProvider whose seasons and episodes a test can
+// change between an Add and a refresh, the way TMDB changes under a
+// series that is still airing.
+type seasonsMeta struct {
+	stubMeta
+	seasons   map[int][]tmdbtv.EpisodeDetail
+	failing   map[int]bool // seasons whose episode fetch fails
+	seriesErr error
+}
+
+func (m *seasonsMeta) GetSeries(context.Context, int) (*tmdbtv.SeriesDetail, error) {
+	if m.seriesErr != nil {
+		return nil, m.seriesErr
+	}
+	d := &tmdbtv.SeriesDetail{ID: 42, Title: "Test Series", Year: 2024, Status: "continuing"}
+	// Deliberately unordered: the refresh must not depend on TMDB's order.
+	for n := range m.seasons {
+		d.Seasons = append(d.Seasons, tmdbtv.SeasonSummary{SeasonNumber: n, EpisodeCount: len(m.seasons[n])})
+	}
+	return d, nil
+}
+
+func (m *seasonsMeta) GetAlternativeTitles(context.Context, int) ([]string, error) {
+	return []string{}, nil
+}
+
+func (m *seasonsMeta) GetSeasonEpisodes(_ context.Context, _ int, season int) ([]tmdbtv.EpisodeDetail, error) {
+	if m.failing[season] {
+		return nil, errors.New("tmdb unavailable")
+	}
+	return m.seasons[season], nil
+}
+
+// episodes builds n episodes of a season, all aired on the same day.
+func episodes(season, n int) []tmdbtv.EpisodeDetail {
+	out := make([]tmdbtv.EpisodeDetail, 0, n)
+	for i := 1; i <= n; i++ {
+		out = append(out, tmdbtv.EpisodeDetail{SeasonNumber: season, EpisodeNumber: i, Title: "Episode", AirDate: "2024-01-01"})
+	}
+	return out
+}
+
+// addTestSeries adds the series meta describes to a fresh database.
+func addTestSeries(t *testing.T, meta *seasonsMeta, anime AnimeLookup, monitorType string) (*Service, *db.Queries, Series) {
+	t.Helper()
+	q := openTestDB(t)
+	libraryID, _ := seedLibraryWithProfile(t, q)
+	svc := NewService(q, meta, anime, nil, discardLogger())
+	series, err := svc.Add(context.Background(), AddRequest{
+		TMDBID: 42, LibraryID: libraryID, Monitored: true, MonitorType: monitorType,
+	})
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	return svc, q, series
+}
+
+// storedEpisodes maps "season/episode" to the stored row.
+func storedEpisodes(t *testing.T, q *db.Queries, seriesID string) map[[2]int]db.Episode {
+	t.Helper()
+	rows, err := q.ListEpisodesBySeriesID(context.Background(), seriesID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[[2]int]db.Episode, len(rows))
+	for _, r := range rows {
+		out[[2]int{int(r.SeasonNumber), int(r.EpisodeNumber)}] = r
+	}
+	return out
+}
+
+func storedSeasons(t *testing.T, q *db.Queries, seriesID string) map[int]db.Season {
+	t.Helper()
+	rows, err := q.ListSeasonsBySeriesID(context.Background(), seriesID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[int]db.Season, len(rows))
+	for _, r := range rows {
+		out[int(r.SeasonNumber)] = r
+	}
+	return out
+}
+
+func TestRefreshEpisodes_UpdatesStoredEpisodes(t *testing.T) {
+	meta := &seasonsMeta{seasons: map[int][]tmdbtv.EpisodeDetail{
+		// Added before it aired: placeholder title, no overview or date.
+		1: {{SeasonNumber: 1, EpisodeNumber: 1, Title: "Episode 1"}},
+	}}
+	svc, q, series := addTestSeries(t, meta, nil, "all")
+	ctx := context.Background()
+
+	stored := storedEpisodes(t, q, series.ID)[[2]int{1, 1}]
+	if err := q.UpdateEpisodeHasFile(ctx, db.UpdateEpisodeHasFileParams{HasFile: true, ID: stored.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	meta.seasons[1] = []tmdbtv.EpisodeDetail{
+		{SeasonNumber: 1, EpisodeNumber: 1, Title: "The Engineer", Overview: "o1", AirDate: "2026-07-04", StillPath: "/s1.jpg", RuntimeMinutes: 52},
+	}
+	added, err := svc.RefreshEpisodes(ctx, series.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(added) != 0 {
+		t.Errorf("added %d episodes, want 0", len(added))
+	}
+	got := storedEpisodes(t, q, series.ID)[[2]int{1, 1}]
+	if got.ID != stored.ID || got.Title != "The Engineer" || got.Overview != "o1" ||
+		got.AirDate == nil || *got.AirDate != "2026-07-04" || got.StillPath != "/s1.jpg" || got.RuntimeMinutes != 52 {
+		t.Errorf("episode = %+v, want TMDB's title, overview, air date, still and runtime on the same row", got)
+	}
+	if !got.HasFile || !got.Monitored {
+		t.Errorf("has_file=%v monitored=%v, want both kept as stored", got.HasFile, got.Monitored)
+	}
+}
+
+func TestRefreshEpisodes_AddsEpisodesToAnExistingSeason(t *testing.T) {
+	meta := &seasonsMeta{seasons: map[int][]tmdbtv.EpisodeDetail{1: episodes(1, 2), 2: episodes(2, 2)}}
+	svc, q, series := addTestSeries(t, meta, nil, "all")
+	ctx := context.Background()
+
+	// Season 2 is switched off by the user; season 1 stays monitored.
+	if err := svc.UpdateSeasonMonitored(ctx, storedSeasons(t, q, series.ID)[2].ID, false); err != nil {
+		t.Fatal(err)
+	}
+
+	meta.seasons[1] = episodes(1, 3)
+	meta.seasons[2] = episodes(2, 3)
+	added, err := svc.RefreshEpisodes(ctx, series.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(added) != 2 {
+		t.Fatalf("added %d episodes, want 2", len(added))
+	}
+	got := storedEpisodes(t, q, series.ID)
+	if len(got) != 6 {
+		t.Fatalf("stored %d episodes, want 6", len(got))
+	}
+	if ep := got[[2]int{1, 3}]; !ep.Monitored || ep.HasFile || ep.SeasonID != storedSeasons(t, q, series.ID)[1].ID {
+		t.Errorf("S01E03 = %+v, want monitored like its season, without a file, in season 1's row", ep)
+	}
+	if ep := got[[2]int{2, 3}]; ep.Monitored {
+		t.Error("S02E03 is monitored, want unmonitored like its season")
+	}
+
+	// A second refresh with nothing new on TMDB adds nothing.
+	added, err = svc.RefreshEpisodes(ctx, series.ID)
+	if err != nil || len(added) != 0 {
+		t.Errorf("second refresh added %d episodes (err %v), want 0", len(added), err)
+	}
+}
+
+func TestRefreshEpisodes_NewSeasonFollowsTheSeriesSetting(t *testing.T) {
+	for _, tc := range []struct {
+		monitorType string
+		want        bool
+	}{
+		{"all", true},
+		{"future", true},
+		{"first_season", false},
+		{"none", false},
+	} {
+		t.Run(tc.monitorType, func(t *testing.T) {
+			meta := &seasonsMeta{seasons: map[int][]tmdbtv.EpisodeDetail{1: episodes(1, 2)}}
+			svc, q, series := addTestSeries(t, meta, nil, tc.monitorType)
+			if series.MonitorNewSeasons != tc.want {
+				t.Fatalf("monitor_new_seasons = %v after add, want %v", series.MonitorNewSeasons, tc.want)
+			}
+
+			meta.seasons[2] = episodes(2, 2)
+			meta.seasons[0] = episodes(0, 1)
+			added, err := svc.RefreshEpisodes(context.Background(), series.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(added) != 3 {
+				t.Fatalf("added %d episodes, want 3", len(added))
+			}
+			seasons := storedSeasons(t, q, series.ID)
+			eps := storedEpisodes(t, q, series.ID)
+			if seasons[2].Monitored != tc.want || eps[[2]int{2, 1}].Monitored != tc.want || eps[[2]int{2, 2}].Monitored != tc.want {
+				t.Errorf("season 2 monitored=%v, episodes %v/%v, want all %v",
+					seasons[2].Monitored, eps[[2]int{2, 1}].Monitored, eps[[2]int{2, 2}].Monitored, tc.want)
+			}
+			if s0, ok := seasons[0]; !ok || s0.Monitored || eps[[2]int{0, 1}].Monitored {
+				t.Errorf("specials: created=%v, season monitored=%v, episode monitored=%v, want created and unmonitored",
+					ok, s0.Monitored, eps[[2]int{0, 1}].Monitored)
+			}
+		})
+	}
+}
+
+func TestRefreshEpisodes_SettingCanBeChangedAfterAdd(t *testing.T) {
+	meta := &seasonsMeta{seasons: map[int][]tmdbtv.EpisodeDetail{1: episodes(1, 1)}}
+	svc, q, series := addTestSeries(t, meta, nil, "all")
+	ctx := context.Background()
+
+	off := false
+	updated, err := svc.Update(ctx, series.ID, UpdateRequest{Monitored: true, MonitorNewSeasons: &off})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.MonitorNewSeasons {
+		t.Fatal("monitor_new_seasons still on after update")
+	}
+	// An update that doesn't mention the setting leaves it alone.
+	if updated, err = svc.Update(ctx, series.ID, UpdateRequest{Monitored: true}); err != nil || updated.MonitorNewSeasons {
+		t.Fatalf("monitor_new_seasons = %v (err %v) after an update without it, want still off", updated.MonitorNewSeasons, err)
+	}
+
+	meta.seasons[2] = episodes(2, 1)
+	if _, err := svc.RefreshEpisodes(ctx, series.ID); err != nil {
+		t.Fatal(err)
+	}
+	if storedSeasons(t, q, series.ID)[2].Monitored {
+		t.Error("season 2 is monitored, want unmonitored")
+	}
+}
+
+func TestRefreshEpisodes_AnimeEpisodesGetAbsoluteNumbers(t *testing.T) {
+	meta := &seasonsMeta{seasons: map[int][]tmdbtv.EpisodeDetail{1: episodes(1, 2)}}
+	svc, q, series := addTestSeries(t, meta, fakeAnimeLookup{hits: map[int]bool{42: true}}, "all")
+	if series.SeriesType != "anime" {
+		t.Fatalf("series type = %q, want anime", series.SeriesType)
+	}
+
+	meta.seasons[1] = episodes(1, 3)
+	meta.seasons[2] = episodes(2, 1)
+	if _, err := svc.RefreshEpisodes(context.Background(), series.ID); err != nil {
+		t.Fatal(err)
+	}
+	eps := storedEpisodes(t, q, series.ID)
+	for key, want := range map[[2]int]int64{{1, 3}: 3, {2, 1}: 4} {
+		if got := eps[key].AbsoluteNumber; got == nil || *got != want {
+			t.Errorf("S%02dE%02d absolute number = %v, want %d", key[0], key[1], got, want)
+		}
+	}
+}
+
+func TestRefreshEpisodes_FailedSeasonFetchIsLeftForNextTime(t *testing.T) {
+	meta := &seasonsMeta{seasons: map[int][]tmdbtv.EpisodeDetail{1: episodes(1, 1)}}
+	svc, q, series := addTestSeries(t, meta, nil, "all")
+	ctx := context.Background()
+
+	meta.seasons[1] = episodes(1, 2)
+	meta.seasons[2] = episodes(2, 2)
+	meta.failing = map[int]bool{2: true}
+	added, err := svc.RefreshEpisodes(ctx, series.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(added) != 1 || added[0].SeasonNumber != 1 || added[0].EpisodeNumber != 2 {
+		t.Errorf("added %+v, want only S01E02", added)
+	}
+	if _, ok := storedSeasons(t, q, series.ID)[2]; ok {
+		t.Error("season 2 was created although its episodes could not be fetched")
+	}
+
+	meta.failing = nil
+	added, err = svc.RefreshEpisodes(ctx, series.ID)
+	if err != nil || len(added) != 2 {
+		t.Errorf("retry added %d episodes (err %v), want season 2's 2", len(added), err)
+	}
+}
+
+func TestRefreshEpisodes_Errors(t *testing.T) {
+	meta := &seasonsMeta{seasons: map[int][]tmdbtv.EpisodeDetail{1: episodes(1, 1)}}
+	svc, q, series := addTestSeries(t, meta, nil, "all")
+	ctx := context.Background()
+
+	if _, err := svc.RefreshEpisodes(ctx, "no-such-series"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown series: err = %v, want ErrNotFound", err)
+	}
+	if _, err := NewService(q, nil, nil, nil, discardLogger()).RefreshEpisodes(ctx, series.ID); !errors.Is(err, ErrMetadataNotConfigured) {
+		t.Errorf("no metadata provider: err = %v, want ErrMetadataNotConfigured", err)
+	}
+	meta.seriesErr = errors.New("tmdb unavailable")
+	if _, err := svc.RefreshEpisodes(ctx, series.ID); err == nil {
+		t.Error("TMDB series fetch failed: err = nil, want an error")
+	}
+	if got := len(storedEpisodes(t, q, series.ID)); got != 1 {
+		t.Errorf("stored %d episodes after failed refreshes, want the original 1", got)
+	}
+}

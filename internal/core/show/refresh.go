@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
+
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/metadata/tmdbtv"
 )
@@ -97,52 +99,121 @@ func (s *Service) RefreshMetadata(ctx context.Context, seriesID string) (Series,
 	return rowToSeries(updated)
 }
 
-// RefreshEpisodeMetadata re-fetches episode details from TMDB for the given
-// series and updates still_path and runtime_minutes on each episode.
-func (s *Service) RefreshEpisodeMetadata(ctx context.Context, seriesID string, tmdbID int) error {
+// RefreshEpisodes brings a series' seasons and episodes in line with TMDB.
+// Episodes already stored get TMDB's current title, overview, air date,
+// still and runtime. Seasons and episodes TMDB has that the library
+// doesn't are created, which is how a season announced after the series
+// was added arrives. It returns the episodes it created.
+//
+// A new season is monitored when the series monitors new seasons
+// (specials never are), and a new episode is monitored when its season
+// is. Nothing is removed: a season or episode TMDB has dropped stays.
+func (s *Service) RefreshEpisodes(ctx context.Context, seriesID string) ([]Episode, error) {
 	if s.meta == nil {
-		return ErrMetadataNotConfigured
+		return nil, ErrMetadataNotConfigured
 	}
 
-	episodes, err := s.q.ListEpisodesBySeriesID(ctx, seriesID)
+	series, err := s.q.GetSeries(ctx, seriesID)
 	if err != nil {
-		return err
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get series: %w", err)
+	}
+	tmdbID := int(series.TmdbID)
+
+	detail, err := s.meta.GetSeries(ctx, tmdbID)
+	if err != nil {
+		return nil, fmt.Errorf("fetch series metadata: %w", err)
 	}
 
-	// Group episodes by season to minimise TMDB calls.
-	type seasonKey int
-	seasonEps := make(map[seasonKey][]db.Episode)
-	for _, ep := range episodes {
-		sn := seasonKey(ep.SeasonNumber)
-		seasonEps[sn] = append(seasonEps[sn], ep)
+	seasonRows, err := s.q.ListSeasonsBySeriesID(ctx, seriesID)
+	if err != nil {
+		return nil, fmt.Errorf("list seasons: %w", err)
+	}
+	seasons := make(map[int]db.Season, len(seasonRows))
+	for _, row := range seasonRows {
+		seasons[int(row.SeasonNumber)] = row
 	}
 
-	for sn, eps := range seasonEps {
-		details, err := s.meta.GetSeasonEpisodes(ctx, tmdbID, int(sn))
+	episodeRows, err := s.q.ListEpisodesBySeriesID(ctx, seriesID)
+	if err != nil {
+		return nil, fmt.Errorf("list episodes: %w", err)
+	}
+	type episodeKey struct{ season, episode int }
+	stored := make(map[episodeKey]db.Episode, len(episodeRows))
+	for _, ep := range episodeRows {
+		stored[episodeKey{int(ep.SeasonNumber), int(ep.EpisodeNumber)}] = ep
+	}
+
+	var added []Episode
+	for _, ss := range detail.Seasons {
+		details, err := s.meta.GetSeasonEpisodes(ctx, tmdbID, ss.SeasonNumber)
 		if err != nil {
+			// The season is tried again on the next refresh.
 			s.logger.Warn("refresh: failed to fetch season episodes",
-				"tmdb_id", tmdbID, "season", sn, "error", err)
+				"tmdb_id", tmdbID, "season", ss.SeasonNumber, "error", err)
 			continue
 		}
 
-		detailMap := make(map[int]tmdbtv.EpisodeDetail, len(details))
-		for _, d := range details {
-			detailMap[d.EpisodeNumber] = d
+		season, ok := seasons[ss.SeasonNumber]
+		if !ok {
+			season, err = s.q.CreateSeason(ctx, db.CreateSeasonParams{
+				ID:           uuid.NewString(),
+				SeriesID:     seriesID,
+				SeasonNumber: int64(ss.SeasonNumber),
+				Monitored:    ss.SeasonNumber > 0 && series.MonitorNewSeasons,
+			})
+			if err != nil {
+				return added, fmt.Errorf("create season %d: %w", ss.SeasonNumber, err)
+			}
+			seasons[ss.SeasonNumber] = season
+			s.logger.Info("refresh: season added",
+				"series_id", seriesID, "title", series.Title,
+				"season", ss.SeasonNumber, "monitored", season.Monitored)
 		}
 
-		for _, ep := range eps {
-			d, ok := detailMap[int(ep.EpisodeNumber)]
-			if !ok {
+		for _, d := range details {
+			if ep, ok := stored[episodeKey{ss.SeasonNumber, d.EpisodeNumber}]; ok {
+				if p, changed := refreshedEpisode(ep, d); changed {
+					_, _ = s.q.UpdateEpisode(ctx, p)
+				}
 				continue
 			}
-			p, changed := refreshedEpisode(ep, d)
-			if !changed {
-				continue
+			row, err := s.q.CreateEpisode(ctx, db.CreateEpisodeParams{
+				ID:             uuid.NewString(),
+				SeriesID:       seriesID,
+				SeasonID:       season.ID,
+				SeasonNumber:   int64(ss.SeasonNumber),
+				EpisodeNumber:  int64(d.EpisodeNumber),
+				AirDate:        toNullString(d.AirDate),
+				Title:          d.Title,
+				Overview:       d.Overview,
+				Monitored:      season.Monitored,
+				StillPath:      d.StillPath,
+				RuntimeMinutes: int64(d.RuntimeMinutes),
+			})
+			if err != nil {
+				return added, fmt.Errorf("create episode S%02dE%02d: %w", ss.SeasonNumber, d.EpisodeNumber, err)
 			}
-			_, _ = s.q.UpdateEpisode(ctx, p)
+			stored[episodeKey{ss.SeasonNumber, d.EpisodeNumber}] = row
+			added = append(added, rowToEpisode(row))
 		}
 	}
-	return nil
+
+	if len(added) == 0 {
+		return nil, nil
+	}
+	// Anime is searched by absolute episode number, which counts across
+	// seasons, so the new episodes need theirs.
+	if series.SeriesType == "anime" {
+		if err := s.populateAbsoluteNumbers(ctx, seriesID); err != nil {
+			s.logger.Warn("refresh: absolute numbers not updated", "series_id", seriesID, "error", err)
+		}
+	}
+	s.logger.Info("refresh: episodes added",
+		"series_id", seriesID, "title", series.Title, "episodes", len(added))
+	return added, nil
 }
 
 // sortTitle returns a normalised sort key by stripping common leading articles.

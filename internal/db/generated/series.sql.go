@@ -38,16 +38,16 @@ INSERT INTO series (
     status, series_type, monitor_type, network, air_time, certification,
     monitored, library_id, quality_profile_id, path,
     added_at, updated_at, metadata_refreshed_at, alternate_titles,
-    tvdb_id
+    tvdb_id, monitor_new_seasons
 ) VALUES (
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?,
     ?, ?, ?, ?,
-    ?
+    ?, ?
 )
-RETURNING id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id
+RETURNING id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id, monitor_new_seasons
 `
 
 type CreateSeriesParams struct {
@@ -77,6 +77,7 @@ type CreateSeriesParams struct {
 	MetadataRefreshedAt *string `json:"metadataRefreshedAt"`
 	AlternateTitles     string  `json:"alternateTitles"`
 	TvdbID              *int64  `json:"tvdbId"`
+	MonitorNewSeasons   bool    `json:"monitorNewSeasons"`
 }
 
 func (q *Queries) CreateSeries(ctx context.Context, arg CreateSeriesParams) (Series, error) {
@@ -107,6 +108,7 @@ func (q *Queries) CreateSeries(ctx context.Context, arg CreateSeriesParams) (Ser
 		arg.MetadataRefreshedAt,
 		arg.AlternateTitles,
 		arg.TvdbID,
+		arg.MonitorNewSeasons,
 	)
 	var i Series
 	err := row.Scan(
@@ -136,6 +138,7 @@ func (q *Queries) CreateSeries(ctx context.Context, arg CreateSeriesParams) (Ser
 		&i.MetadataRefreshedAt,
 		&i.AlternateTitles,
 		&i.TvdbID,
+		&i.MonitorNewSeasons,
 	)
 	return i, err
 }
@@ -150,7 +153,7 @@ func (q *Queries) DeleteSeries(ctx context.Context, id string) error {
 }
 
 const getSeries = `-- name: GetSeries :one
-SELECT id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id FROM series WHERE id = ?
+SELECT id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id, monitor_new_seasons FROM series WHERE id = ?
 `
 
 func (q *Queries) GetSeries(ctx context.Context, id string) (Series, error) {
@@ -183,12 +186,13 @@ func (q *Queries) GetSeries(ctx context.Context, id string) (Series, error) {
 		&i.MetadataRefreshedAt,
 		&i.AlternateTitles,
 		&i.TvdbID,
+		&i.MonitorNewSeasons,
 	)
 	return i, err
 }
 
 const getSeriesByTMDBID = `-- name: GetSeriesByTMDBID :one
-SELECT id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id FROM series WHERE tmdb_id = ?
+SELECT id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id, monitor_new_seasons FROM series WHERE tmdb_id = ?
 `
 
 func (q *Queries) GetSeriesByTMDBID(ctx context.Context, tmdbID int64) (Series, error) {
@@ -221,6 +225,7 @@ func (q *Queries) GetSeriesByTMDBID(ctx context.Context, tmdbID int64) (Series, 
 		&i.MetadataRefreshedAt,
 		&i.AlternateTitles,
 		&i.TvdbID,
+		&i.MonitorNewSeasons,
 	)
 	return i, err
 }
@@ -253,7 +258,7 @@ func (q *Queries) ListAllTMDBIDs(ctx context.Context) ([]int64, error) {
 }
 
 const listMonitoredSeries = `-- name: ListMonitoredSeries :many
-SELECT id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id FROM series WHERE monitored = TRUE ORDER BY sort_title ASC
+SELECT id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id, monitor_new_seasons FROM series WHERE monitored = TRUE ORDER BY sort_title ASC
 `
 
 func (q *Queries) ListMonitoredSeries(ctx context.Context) ([]Series, error) {
@@ -292,6 +297,7 @@ func (q *Queries) ListMonitoredSeries(ctx context.Context) ([]Series, error) {
 			&i.MetadataRefreshedAt,
 			&i.AlternateTitles,
 			&i.TvdbID,
+			&i.MonitorNewSeasons,
 		); err != nil {
 			return nil, err
 		}
@@ -307,7 +313,7 @@ func (q *Queries) ListMonitoredSeries(ctx context.Context) ([]Series, error) {
 }
 
 const listSeries = `-- name: ListSeries :many
-SELECT id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id FROM series ORDER BY sort_title ASC LIMIT ? OFFSET ?
+SELECT id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id, monitor_new_seasons FROM series ORDER BY sort_title ASC LIMIT ? OFFSET ?
 `
 
 type ListSeriesParams struct {
@@ -351,6 +357,7 @@ func (q *Queries) ListSeries(ctx context.Context, arg ListSeriesParams) ([]Serie
 			&i.MetadataRefreshedAt,
 			&i.AlternateTitles,
 			&i.TvdbID,
+			&i.MonitorNewSeasons,
 		); err != nil {
 			return nil, err
 		}
@@ -366,7 +373,7 @@ func (q *Queries) ListSeries(ctx context.Context, arg ListSeriesParams) ([]Serie
 }
 
 const listSeriesByLibrary = `-- name: ListSeriesByLibrary :many
-SELECT id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id FROM series WHERE library_id = ? ORDER BY sort_title ASC LIMIT ? OFFSET ?
+SELECT id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id, monitor_new_seasons FROM series WHERE library_id = ? ORDER BY sort_title ASC LIMIT ? OFFSET ?
 `
 
 type ListSeriesByLibraryParams struct {
@@ -411,6 +418,7 @@ func (q *Queries) ListSeriesByLibrary(ctx context.Context, arg ListSeriesByLibra
 			&i.MetadataRefreshedAt,
 			&i.AlternateTitles,
 			&i.TvdbID,
+			&i.MonitorNewSeasons,
 		); err != nil {
 			return nil, err
 		}
@@ -474,6 +482,52 @@ func (q *Queries) SetSeriesExternalIDs(ctx context.Context, arg SetSeriesExterna
 	return err
 }
 
+const setSeriesMonitorNewSeasons = `-- name: SetSeriesMonitorNewSeasons :one
+UPDATE series SET monitor_new_seasons = ?, updated_at = ? WHERE id = ?
+RETURNING id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id, monitor_new_seasons
+`
+
+type SetSeriesMonitorNewSeasonsParams struct {
+	MonitorNewSeasons bool   `json:"monitorNewSeasons"`
+	UpdatedAt         string `json:"updatedAt"`
+	ID                string `json:"id"`
+}
+
+func (q *Queries) SetSeriesMonitorNewSeasons(ctx context.Context, arg SetSeriesMonitorNewSeasonsParams) (Series, error) {
+	row := q.db.QueryRowContext(ctx, setSeriesMonitorNewSeasons, arg.MonitorNewSeasons, arg.UpdatedAt, arg.ID)
+	var i Series
+	err := row.Scan(
+		&i.ID,
+		&i.TmdbID,
+		&i.ImdbID,
+		&i.Title,
+		&i.SortTitle,
+		&i.Year,
+		&i.Overview,
+		&i.RuntimeMinutes,
+		&i.GenresJson,
+		&i.PosterUrl,
+		&i.FanartUrl,
+		&i.Status,
+		&i.SeriesType,
+		&i.MonitorType,
+		&i.Network,
+		&i.AirTime,
+		&i.Certification,
+		&i.Monitored,
+		&i.LibraryID,
+		&i.QualityProfileID,
+		&i.Path,
+		&i.AddedAt,
+		&i.UpdatedAt,
+		&i.MetadataRefreshedAt,
+		&i.AlternateTitles,
+		&i.TvdbID,
+		&i.MonitorNewSeasons,
+	)
+	return i, err
+}
+
 const updateSeries = `-- name: UpdateSeries :one
 UPDATE series SET
     title              = ?,
@@ -484,7 +538,7 @@ UPDATE series SET
     path               = ?,
     updated_at         = ?
 WHERE id = ?
-RETURNING id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id
+RETURNING id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id, monitor_new_seasons
 `
 
 type UpdateSeriesParams struct {
@@ -537,6 +591,7 @@ func (q *Queries) UpdateSeries(ctx context.Context, arg UpdateSeriesParams) (Ser
 		&i.MetadataRefreshedAt,
 		&i.AlternateTitles,
 		&i.TvdbID,
+		&i.MonitorNewSeasons,
 	)
 	return i, err
 }
@@ -561,7 +616,7 @@ UPDATE series SET
     alternate_titles      = ?,
     tvdb_id               = ?
 WHERE id = ?
-RETURNING id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id
+RETURNING id, tmdb_id, imdb_id, title, sort_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, series_type, monitor_type, network, air_time, certification, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, alternate_titles, tvdb_id, monitor_new_seasons
 `
 
 type UpdateSeriesMetadataParams struct {
@@ -634,6 +689,7 @@ func (q *Queries) UpdateSeriesMetadata(ctx context.Context, arg UpdateSeriesMeta
 		&i.MetadataRefreshedAt,
 		&i.AlternateTitles,
 		&i.TvdbID,
+		&i.MonitorNewSeasons,
 	)
 	return i, err
 }

@@ -9,8 +9,10 @@ import (
 	"github.com/beacon-stack/pilot/internal/scheduler"
 )
 
-// RefreshMetadata returns a Job that re-fetches metadata for all series.
-// Runs every 12 hours. Updates episode still images and runtimes from TMDB.
+// RefreshMetadata returns a Job that brings every series' seasons and
+// episodes in line with TMDB: stored episodes get its current details, and
+// seasons and episodes announced since the series was added are created.
+// Runs every 12 hours.
 func RefreshMetadata(showSvc *show.Service, logger *slog.Logger) scheduler.Job {
 	return scheduler.Job{
 		Name:     "refresh_metadata",
@@ -48,12 +50,13 @@ func runRefreshMetadata(ctx context.Context, showSvc *show.Service, logger *slog
 	}
 
 	for _, s := range result.Series {
-		if err := showSvc.RefreshEpisodeMetadata(ctx, s.ID, s.TMDBID); err != nil {
+		added, err := showSvc.RefreshEpisodes(ctx, s.ID)
+		if err != nil {
 			logger.Warn("refresh_metadata: failed for series",
 				"series", s.Title, "tmdb_id", s.TMDBID, "error", err)
 			continue
 		}
-		logger.Info("refresh_metadata: updated", "series", s.Title)
+		logger.Info("refresh_metadata: updated", "series", s.Title, "episodes_added", len(added))
 	}
 	return nil
 }
