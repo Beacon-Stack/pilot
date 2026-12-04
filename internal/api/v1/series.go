@@ -146,6 +146,7 @@ type addSeriesInput struct {
 		Monitored        bool   `json:"monitored"                      doc:"Whether to monitor the series for downloads"`
 		MonitorType      string `json:"monitor_type,omitempty"         doc:"Monitor strategy: all, future, missing, none, pilot, first_season, last_season, existing (default: all)"`
 		SeriesType       string `json:"series_type,omitempty"          doc:"standard, anime, or daily (default: standard)"`
+		SearchForMissing bool   `json:"search_for_missing,omitempty"   required:"false" doc:"Search in the background for the monitored episodes that have already aired"`
 	}
 }
 
@@ -432,6 +433,7 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 			Monitored:        input.Body.Monitored,
 			MonitorType:      input.Body.MonitorType,
 			SeriesType:       input.Body.SeriesType,
+			SearchForMissing: input.Body.SearchForMissing,
 		})
 		if err != nil {
 			return nil, mapShowError(err, "series")

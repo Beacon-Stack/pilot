@@ -3,8 +3,10 @@ package v1
 import (
 	"context"
 	"log/slog"
+	"sort"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/beacon-stack/pilot/internal/core/blocklist"
 	"github.com/beacon-stack/pilot/internal/core/downloader"
@@ -16,12 +18,14 @@ import (
 )
 
 // NewSearchRequestHandler returns an event-bus handler for
-// TypeSearchRequested: episodes that have just become wanted (a refresh
-// found them on TMDB after they aired) are searched for and the best
-// release each one's quality profile accepts is grabbed.
+// TypeSearchRequested: episodes that have just become wanted (a series
+// was added, or a refresh found them on TMDB after they aired) are
+// searched for and the best release each one's quality profile accepts
+// is grabbed.
 //
-// Searches go through one queue and run one at a time, so a refresh that
-// turns up many episodes doesn't hit the indexers all at once.
+// Searches go through one queue and run one at a time, so a long series
+// or a refresh that turns up many episodes doesn't hit the indexers all
+// at once.
 func NewSearchRequestHandler(
 	q db.Querier,
 	showSvc *show.Service,
@@ -43,7 +47,7 @@ func NewSearchRequestHandler(
 			return runAutoSearchAndGrab(ctx, deps, p)
 		},
 		func(ctx context.Context, p autoSearchParams) bool {
-			return episodeStillWanted(ctx, q, p)
+			return stillWanted(ctx, q, p)
 		},
 		logger,
 	)
@@ -57,6 +61,7 @@ func NewSearchRequestHandler(
 			}
 			return ep.SeasonNumber, ep.EpisodeNumber, nil
 		},
+		listEpisodes: showSvc.EpisodesOfSeries,
 	}
 	return h.handle
 }
@@ -65,6 +70,7 @@ type searchRequestHandler struct {
 	logger        *slog.Logger
 	queue         *searchQueue
 	lookupEpisode func(ctx context.Context, episodeID string) (season, episode int, err error)
+	listEpisodes  func(ctx context.Context, seriesID string) ([]show.Episode, error)
 }
 
 func (h *searchRequestHandler) handle(ctx context.Context, e events.Event) {
@@ -75,30 +81,91 @@ func (h *searchRequestHandler) handle(ctx context.Context, e events.Event) {
 		h.logger.Warn("search request: event has no series")
 		return
 	}
-	ids, _ := e.Data["episode_ids"].([]string)
-	targets := make([]autoSearchParams, 0, len(ids))
-	for _, id := range ids {
-		season, episode, err := h.lookupEpisode(ctx, id)
+	var items []searchItem
+	if all, _ := e.Data["all_missing"].(bool); all {
+		episodes, err := h.listEpisodes(ctx, e.ShowID)
 		if err != nil {
-			h.logger.Warn("search request: episode lookup failed",
-				"series_id", e.ShowID, "episode_id", id, "error", err)
-			continue
+			h.logger.Warn("search request: listing episodes failed", "series_id", e.ShowID, "error", err)
+			return
 		}
-		targets = append(targets, episodeTarget(e.ShowID, id, int64(season), int64(episode)))
+		items = planSeriesSearch(e.ShowID, episodes, time.Now().UTC().Format("2006-01-02"))
+	} else {
+		ids, _ := e.Data["episode_ids"].([]string)
+		for _, id := range ids {
+			season, episode, err := h.lookupEpisode(ctx, id)
+			if err != nil {
+				h.logger.Warn("search request: episode lookup failed",
+					"series_id", e.ShowID, "episode_id", id, "error", err)
+				continue
+			}
+			items = append(items, searchItem{target: queuedEpisode(e.ShowID, id, season, episode)})
+		}
 	}
-	if queued := h.queue.add(targets); queued > 0 {
-		h.logger.Info("search request: episodes queued", "series_id", e.ShowID, "episodes", queued)
+	if queued := h.queue.add(items); queued > 0 {
+		h.logger.Info("search request: searches queued", "series_id", e.ShowID, "searches", queued)
 	}
 }
 
-// episodeStillWanted reports whether the episode is still worth
-// searching for by the time its turn in the queue comes: monitored (it
-// and its series), without a file, and without a download already under
-// way for it or for its whole season.
-func episodeStillWanted(ctx context.Context, q db.Querier, p autoSearchParams) bool {
-	ep, err := q.GetEpisode(ctx, p.EpisodeID)
-	if err != nil || !ep.Monitored || ep.HasFile {
-		return false
+// queuedEpisode is a queued search for one episode. It never takes a
+// season pack: the rest of the season is either on disk already or has
+// its own place in the queue.
+func queuedEpisode(seriesID, episodeID string, season, episode int) autoSearchParams {
+	t := episodeTarget(seriesID, episodeID, int64(season), int64(episode))
+	t.Packs = packsNever
+	return t
+}
+
+// planSeriesSearch lays out the searches for every wanted episode of a
+// series: monitored, without a file, and aired by today (a YYYY-MM-DD
+// date). A season wanted in full is searched for as one season pack, with
+// its episodes searched one by one only if no pack is found. Any other
+// season, and the specials, are searched episode by episode.
+func planSeriesSearch(seriesID string, episodes []show.Episode, today string) []searchItem {
+	bySeason := make(map[int][]show.Episode)
+	var seasons []int
+	for _, ep := range episodes {
+		if _, seen := bySeason[ep.SeasonNumber]; !seen {
+			seasons = append(seasons, ep.SeasonNumber)
+		}
+		bySeason[ep.SeasonNumber] = append(bySeason[ep.SeasonNumber], ep)
+	}
+	sort.Ints(seasons)
+
+	var items []searchItem
+	for _, season := range seasons {
+		all := bySeason[season]
+		var wanted []autoSearchParams
+		for _, ep := range all {
+			if ep.Monitored && !ep.HasFile && ep.AirDate != "" && ep.AirDate <= today {
+				wanted = append(wanted, queuedEpisode(seriesID, ep.ID, ep.SeasonNumber, ep.EpisodeNumber))
+			}
+		}
+		if season > 0 && len(wanted) > 1 && len(wanted) == len(all) {
+			items = append(items, searchItem{
+				target:   autoSearchParams{SeriesID: seriesID, Season: season, Source: "auto_search", Packs: packsOnly},
+				fallback: wanted,
+			})
+			continue
+		}
+		for _, t := range wanted {
+			items = append(items, searchItem{target: t})
+		}
+	}
+	return items
+}
+
+// stillWanted reports whether a queued search is still worth running by
+// the time its turn comes. Its series must be monitored and nothing may
+// be downloading for it already: for an episode, that episode or a pack
+// of its season; for a season pack, anything of that season. An episode
+// must also still be monitored and without a file.
+func stillWanted(ctx context.Context, q db.Querier, p autoSearchParams) bool {
+	wholeSeason := p.EpisodeID == ""
+	if !wholeSeason {
+		ep, err := q.GetEpisode(ctx, p.EpisodeID)
+		if err != nil || !ep.Monitored || ep.HasFile {
+			return false
+		}
 	}
 	series, err := q.GetSeries(ctx, p.SeriesID)
 	if err != nil || !series.Monitored {
@@ -112,27 +179,37 @@ func episodeStillWanted(ctx context.Context, q db.Querier, p autoSearchParams) b
 		if g.SeriesID != p.SeriesID {
 			continue
 		}
-		if g.EpisodeID != nil && *g.EpisodeID == p.EpisodeID {
+		sameSeason := g.SeasonNumber != nil && int(*g.SeasonNumber) == p.Season
+		pack := g.EpisodeID == nil || *g.EpisodeID == ""
+		switch {
+		case wholeSeason && sameSeason:
 			return false
-		}
-		seasonPack := g.EpisodeID == nil || *g.EpisodeID == ""
-		if seasonPack && g.SeasonNumber != nil && int(*g.SeasonNumber) == p.Season {
+		case !wholeSeason && pack && sameSeason:
+			return false
+		case !wholeSeason && !pack && *g.EpisodeID == p.EpisodeID:
 			return false
 		}
 	}
 	return true
 }
 
-// searchQueue searches for episodes one at a time in the background. An
-// episode already waiting is not queued twice.
+// searchItem is one entry in the search queue: a search, and the
+// searches to run instead when it finds nothing to grab.
+type searchItem struct {
+	target   autoSearchParams
+	fallback []autoSearchParams
+}
+
+// searchQueue runs searches one at a time in the background. A search
+// already waiting is not queued twice.
 type searchQueue struct {
 	mu      sync.Mutex
-	pending []autoSearchParams
-	queued  map[string]bool // keys of pending targets and the one being searched
+	pending []searchItem
+	queued  map[string]bool // keys of pending searches and the one running
 	running bool
 
 	search func(ctx context.Context, p autoSearchParams) (*autoSearchResultBody, error)
-	// wanted is asked just before each search; a target that is no longer
+	// wanted is asked just before each search; one that is no longer
 	// wanted (its file arrived, it was unmonitored) is dropped.
 	wanted func(ctx context.Context, p autoSearchParams) bool
 	logger *slog.Logger
@@ -151,18 +228,18 @@ func searchKey(p autoSearchParams) string {
 	return p.SeriesID + "/" + strconv.Itoa(p.Season) + "/" + strconv.Itoa(p.Episode)
 }
 
-// add queues the targets not already waiting and returns how many it took.
-func (q *searchQueue) add(targets []autoSearchParams) int {
+// add queues the items not already waiting and returns how many it took.
+func (q *searchQueue) add(items []searchItem) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	added := 0
-	for _, t := range targets {
-		key := searchKey(t)
+	for _, it := range items {
+		key := searchKey(it.target)
 		if q.queued[key] {
 			continue
 		}
 		q.queued[key] = true
-		q.pending = append(q.pending, t)
+		q.pending = append(q.pending, it)
 		added++
 	}
 	if added > 0 && !q.running {
@@ -184,29 +261,36 @@ func (q *searchQueue) run() {
 			}
 			return
 		}
-		t := q.pending[0]
+		it := q.pending[0]
 		q.pending = q.pending[1:]
 		q.mu.Unlock()
 
-		q.searchOne(ctx, t)
+		if !q.searchOne(ctx, it.target) {
+			for _, f := range it.fallback {
+				q.searchOne(ctx, f)
+			}
+		}
 
 		q.mu.Lock()
-		delete(q.queued, searchKey(t))
+		delete(q.queued, searchKey(it.target))
 		q.mu.Unlock()
 	}
 }
 
-func (q *searchQueue) searchOne(ctx context.Context, t autoSearchParams) {
+// searchOne runs one search if it is still wanted and reports whether it
+// grabbed a release.
+func (q *searchQueue) searchOne(ctx context.Context, t autoSearchParams) bool {
 	if !q.wanted(ctx, t) {
-		return
+		return false
 	}
 	res, err := q.search(ctx, t)
 	if err != nil {
 		q.logger.Warn("queued search failed",
 			"series_id", t.SeriesID, "season", t.Season, "episode", t.Episode, "error", err)
-		return
+		return false
 	}
 	q.logger.Info("queued search finished",
 		"series_id", t.SeriesID, "season", t.Season, "episode", t.Episode,
 		"result", res.Result, "release", res.ReleaseTitle, "reason", res.Reason)
+	return res.Result == "grabbed"
 }

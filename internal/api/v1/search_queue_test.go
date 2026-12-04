@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/beacon-stack/pilot/internal/core/indexer"
+	"github.com/beacon-stack/pilot/internal/core/show"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/events"
 )
@@ -21,6 +23,7 @@ type queueRecorder struct {
 	maxAtOne int
 	gate     chan struct{} // when set, each search blocks until it is closed
 	unwanted map[string]bool
+	noMatch  map[string]bool // search keys that find nothing to grab
 }
 
 func (r *queueRecorder) search(_ context.Context, p autoSearchParams) (*autoSearchResultBody, error) {
@@ -39,6 +42,9 @@ func (r *queueRecorder) search(_ context.Context, p autoSearchParams) (*autoSear
 	r.calls = append(r.calls, p)
 	if p.Episode == 99 {
 		return nil, errors.New("indexers unreachable")
+	}
+	if r.noMatch[searchKey(p)] {
+		return &autoSearchResultBody{Result: "no_match"}, nil
 	}
 	return &autoSearchResultBody{Result: "grabbed"}, nil
 }
@@ -71,14 +77,23 @@ func waitIdle(t *testing.T, idle chan struct{}) {
 }
 
 func target(episodeID string, season, episode int) autoSearchParams {
-	return episodeTarget("series-1", episodeID, int64(season), int64(episode))
+	return queuedEpisode("series-1", episodeID, season, episode)
+}
+
+// items wraps targets as queue entries without fallbacks.
+func items(targets ...autoSearchParams) []searchItem {
+	out := make([]searchItem, len(targets))
+	for i, t := range targets {
+		out[i] = searchItem{target: t}
+	}
+	return out
 }
 
 func TestSearchQueue_SearchesInOrderOneAtATime(t *testing.T) {
 	rec := &queueRecorder{}
 	q, idle := newTestQueue(rec)
 
-	if got := q.add([]autoSearchParams{target("e1", 1, 1), target("e2", 1, 2), target("e3", 1, 3)}); got != 3 {
+	if got := q.add(items(target("e1", 1, 1), target("e2", 1, 2), target("e3", 1, 3))); got != 3 {
 		t.Fatalf("queued %d, want 3", got)
 	}
 	waitIdle(t, idle)
@@ -99,9 +114,9 @@ func TestSearchQueue_DoesNotQueueAnEpisodeTwice(t *testing.T) {
 	rec := &queueRecorder{gate: make(chan struct{})}
 	q, idle := newTestQueue(rec)
 
-	q.add([]autoSearchParams{target("e1", 1, 1), target("e2", 1, 2)})
+	q.add(items(target("e1", 1, 1), target("e2", 1, 2)))
 	// e1 is being searched (held at the gate) and e2 is waiting: neither is taken again.
-	if got := q.add([]autoSearchParams{target("e1", 1, 1), target("e2", 1, 2), target("e3", 1, 3)}); got != 1 {
+	if got := q.add(items(target("e1", 1, 1), target("e2", 1, 2), target("e3", 1, 3))); got != 1 {
 		t.Errorf("queued %d, want only the 1 new episode", got)
 	}
 	close(rec.gate)
@@ -111,7 +126,7 @@ func TestSearchQueue_DoesNotQueueAnEpisodeTwice(t *testing.T) {
 	}
 
 	// Once searched, an episode can be queued again.
-	if got := q.add([]autoSearchParams{target("e1", 1, 1)}); got != 1 {
+	if got := q.add(items(target("e1", 1, 1))); got != 1 {
 		t.Errorf("queued %d after the queue drained, want 1", got)
 	}
 	waitIdle(t, idle)
@@ -121,7 +136,7 @@ func TestSearchQueue_SkipsEpisodesNoLongerWanted(t *testing.T) {
 	rec := &queueRecorder{unwanted: map[string]bool{"e2": true}}
 	q, idle := newTestQueue(rec)
 
-	q.add([]autoSearchParams{target("e1", 1, 1), target("e2", 1, 2), target("e3", 1, 3)})
+	q.add(items(target("e1", 1, 1), target("e2", 1, 2), target("e3", 1, 3)))
 	waitIdle(t, idle)
 
 	calls := rec.searched()
@@ -134,7 +149,7 @@ func TestSearchQueue_AFailedSearchDoesNotStopTheQueue(t *testing.T) {
 	rec := &queueRecorder{}
 	q, idle := newTestQueue(rec)
 
-	q.add([]autoSearchParams{target("bad", 1, 99), target("e1", 1, 1)})
+	q.add(items(target("bad", 1, 99), target("e1", 1, 1)))
 	waitIdle(t, idle)
 	if got := len(rec.searched()); got != 2 {
 		t.Errorf("ran %d searches, want 2", got)
@@ -178,7 +193,7 @@ func TestSearchRequest_QueuesTheEpisodes(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatalf("ran %d searches, want 2 (the unknown episode is skipped)", len(calls))
 	}
-	want := autoSearchParams{SeriesID: "series-1", EpisodeID: "e1", Season: 3, Episode: 7, Source: "auto_search"}
+	want := autoSearchParams{SeriesID: "series-1", EpisodeID: "e1", Season: 3, Episode: 7, Source: "auto_search", Packs: packsNever}
 	if calls[0] != want {
 		t.Errorf("first search = %+v, want %+v", calls[0], want)
 	}
@@ -187,7 +202,7 @@ func TestSearchRequest_QueuesTheEpisodes(t *testing.T) {
 	}
 }
 
-// wantedQuerier answers the three queries episodeStillWanted makes.
+// wantedQuerier answers the three queries stillWanted makes.
 type wantedQuerier struct {
 	db.Querier
 	episode  db.Episode
@@ -207,7 +222,7 @@ func (w *wantedQuerier) ListActiveGrabs(context.Context) ([]db.GrabHistory, erro
 	return w.grabs, w.grabsErr
 }
 
-func TestEpisodeStillWanted(t *testing.T) {
+func TestStillWanted_Episode(t *testing.T) {
 	str := func(s string) *string { return &s }
 	num := func(n int64) *int64 { return &n }
 	wantedEp := db.Episode{ID: "e1", Monitored: true}
@@ -236,10 +251,184 @@ func TestEpisodeStillWanted(t *testing.T) {
 		{"grabs unreadable", &wantedQuerier{episode: wantedEp, series: monitored, grabsErr: errors.New("db locked")}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := episodeStillWanted(context.Background(), tc.q, target("e1", 2, 5))
+			got := stillWanted(context.Background(), tc.q, target("e1", 2, 5))
 			if got != tc.want {
 				t.Errorf("got %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestStillWanted_SeasonPack(t *testing.T) {
+	str := func(s string) *string { return &s }
+	num := func(n int64) *int64 { return &n }
+	monitored := db.Series{ID: "series-1", Monitored: true}
+	pack := autoSearchParams{SeriesID: "series-1", Season: 2, Source: "auto_search", Packs: packsOnly}
+
+	for _, tc := range []struct {
+		name string
+		q    *wantedQuerier
+		want bool
+	}{
+		{"nothing downloading", &wantedQuerier{series: monitored}, true},
+		{"series unmonitored", &wantedQuerier{series: db.Series{ID: "series-1"}}, false},
+		{"one of its episodes is downloading", &wantedQuerier{series: monitored,
+			grabs: []db.GrabHistory{{SeriesID: "series-1", EpisodeID: str("e9"), SeasonNumber: num(2)}}}, false},
+		{"a pack of it is downloading", &wantedQuerier{series: monitored,
+			grabs: []db.GrabHistory{{SeriesID: "series-1", SeasonNumber: num(2)}}}, false},
+		{"another season is downloading", &wantedQuerier{series: monitored,
+			grabs: []db.GrabHistory{{SeriesID: "series-1", SeasonNumber: num(1)}}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stillWanted(context.Background(), tc.q, pack); got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSearchQueue_FallsBackToEpisodesWhenNoPackIsGrabbed(t *testing.T) {
+	pack := func(season int) autoSearchParams {
+		return autoSearchParams{SeriesID: "series-1", Season: season, Source: "auto_search", Packs: packsOnly}
+	}
+	rec := &queueRecorder{noMatch: map[string]bool{searchKey(pack(2)): true}}
+	q, idle := newTestQueue(rec)
+
+	q.add([]searchItem{
+		{target: pack(1), fallback: []autoSearchParams{target("s1e1", 1, 1), target("s1e2", 1, 2)}},
+		{target: pack(2), fallback: []autoSearchParams{target("s2e1", 2, 1), target("s2e2", 2, 2)}},
+	})
+	waitIdle(t, idle)
+
+	var got []string
+	for _, c := range rec.searched() {
+		got = append(got, searchKey(c))
+	}
+	// Season 1's pack is grabbed, so its episodes are never searched.
+	// Season 2 has no pack, so its episodes are.
+	want := []string{"series-1/1/0", "series-1/2/0", "series-1/2/1", "series-1/2/2"}
+	if len(got) != len(want) {
+		t.Fatalf("searched %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("searched %v, want %v", got, want)
+		}
+	}
+}
+
+func TestPlanSeriesSearch(t *testing.T) {
+	const today = "2026-12-04"
+	ep := func(id string, season, number int, airDate string, monitored, hasFile bool) show.Episode {
+		return show.Episode{ID: id, SeasonNumber: season, EpisodeNumber: number, AirDate: airDate, Monitored: monitored, HasFile: hasFile}
+	}
+	episodes := []show.Episode{
+		// Season 2 comes first to check the plan is in season order.
+		// It is still airing: its aired episodes are searched one by one.
+		ep("s2e1", 2, 1, "2026-11-27", true, false),
+		ep("s2e2", 2, 2, "2026-12-04", true, false),
+		ep("s2e3", 2, 3, "2026-12-11", true, false),
+		ep("s2e4", 2, 4, "", true, false),
+		// Season 1 is wanted in full: one pack search, episodes as the fallback.
+		ep("s1e1", 1, 1, "2025-01-01", true, false),
+		ep("s1e2", 1, 2, "2025-01-08", true, false),
+		// Season 3 is partly on disk and partly unmonitored.
+		ep("s3e1", 3, 1, "2026-01-01", true, true),
+		ep("s3e2", 3, 2, "2026-01-08", false, false),
+		ep("s3e3", 3, 3, "2026-01-15", true, false),
+		// Specials are never searched as a pack, even when all are wanted.
+		ep("s0e1", 0, 1, "2025-06-01", true, false),
+		ep("s0e2", 0, 2, "2025-06-02", true, false),
+		// Season 4 is unmonitored, season 5 a single wanted episode.
+		ep("s4e1", 4, 1, "2026-02-01", false, false),
+		ep("s5e1", 5, 1, "2026-03-01", true, false),
+	}
+
+	plan := planSeriesSearch("series-1", episodes, today)
+
+	type entry struct {
+		key      string
+		packs    packMode
+		fallback int
+	}
+	var got []entry
+	for _, it := range plan {
+		got = append(got, entry{searchKey(it.target), it.target.Packs, len(it.fallback)})
+	}
+	want := []entry{
+		{"series-1/0/1", packsNever, 0},
+		{"series-1/0/2", packsNever, 0},
+		{"series-1/1/0", packsOnly, 2},
+		{"series-1/2/1", packsNever, 0},
+		{"series-1/2/2", packsNever, 0},
+		{"series-1/3/3", packsNever, 0},
+		{"series-1/5/1", packsNever, 0},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("plan = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("plan[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	for _, it := range plan {
+		if it.target.Source != "auto_search" {
+			t.Errorf("%s: source = %q, want auto_search", searchKey(it.target), it.target.Source)
+		}
+		for _, f := range it.fallback {
+			if f.Packs != packsNever || f.EpisodeID == "" {
+				t.Errorf("fallback %+v, want a single-episode search", f)
+			}
+		}
+	}
+}
+
+func TestSearchRequest_AllMissingPlansTheSeries(t *testing.T) {
+	rec := &queueRecorder{}
+	q, idle := newTestQueue(rec)
+	h := &searchRequestHandler{
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		queue:  q,
+		listEpisodes: func(_ context.Context, seriesID string) ([]show.Episode, error) {
+			if seriesID != "series-1" {
+				return nil, errors.New("not found")
+			}
+			return []show.Episode{
+				{ID: "e1", SeasonNumber: 1, EpisodeNumber: 1, AirDate: "2020-01-01", Monitored: true},
+				{ID: "e2", SeasonNumber: 1, EpisodeNumber: 2, AirDate: "2020-01-08", Monitored: true},
+			}, nil
+		},
+	}
+
+	h.handle(context.Background(), events.Event{Type: events.TypeSearchRequested, ShowID: "gone", Data: map[string]any{"all_missing": true}})
+	h.handle(context.Background(), events.Event{Type: events.TypeSearchRequested, ShowID: "series-1", Data: map[string]any{"all_missing": true}})
+	waitIdle(t, idle)
+
+	calls := rec.searched()
+	if len(calls) != 1 || calls[0].Season != 1 || calls[0].Episode != 0 || calls[0].Packs != packsOnly {
+		t.Errorf("searched %+v, want one pack search for season 1", calls)
+	}
+}
+
+func TestFilterPacks(t *testing.T) {
+	results := make([]indexer.SearchResult, 2)
+	results[0].Title = "Show.S01.1080p.WEB-DL.x264-GRP"
+	results[1].Title = "Show.S01E02.1080p.WEB-DL.x264-GRP"
+	titles := func(rs []indexer.SearchResult) []string {
+		var out []string
+		for _, r := range rs {
+			out = append(out, r.Title)
+		}
+		return out
+	}
+	if got := titles(filterPacks(results, packsAllowed)); len(got) != 2 {
+		t.Errorf("packsAllowed kept %v, want both", got)
+	}
+	if got := titles(filterPacks(results, packsOnly)); len(got) != 1 || got[0] != results[0].Title {
+		t.Errorf("packsOnly kept %v, want the season pack", got)
+	}
+	if got := titles(filterPacks(results, packsNever)); len(got) != 1 || got[0] != results[1].Title {
+		t.Errorf("packsNever kept %v, want the single episode", got)
 	}
 }

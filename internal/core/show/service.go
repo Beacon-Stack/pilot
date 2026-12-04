@@ -121,6 +121,9 @@ type AddRequest struct {
 	Monitored        bool
 	MonitorType      string // "all", "future", "missing", "none", "pilot", "first_season", "last_season", "existing"
 	SeriesType       string // "standard", "anime", "daily"
+	// SearchForMissing asks for the series' monitored episodes that have
+	// already aired to be searched for once it is added.
+	SearchForMissing bool
 }
 
 // UpdateRequest carries the mutable fields for updating a series.
@@ -418,6 +421,14 @@ func (s *Service) Add(ctx context.Context, req AddRequest) (Series, error) {
 			Type:   events.TypeShowAdded,
 			ShowID: seriesID,
 			Data:   map[string]any{"title": detail.Title, "tmdb_id": detail.ID},
+		})
+	}
+
+	if s.bus != nil && req.SearchForMissing && req.Monitored {
+		s.bus.Publish(ctx, events.Event{
+			Type:   events.TypeSearchRequested,
+			ShowID: seriesID,
+			Data:   map[string]any{"all_missing": true},
 		})
 	}
 

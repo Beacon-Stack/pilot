@@ -416,3 +416,47 @@ func TestRefreshEpisodes_RequestsNoSearchWhenNothingIsWanted(t *testing.T) {
 		})
 	}
 }
+
+func TestAdd_SearchForMissingRequestsASeriesSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		monitored        bool
+		searchForMissing bool
+		want             bool
+	}{
+		{"monitored, search asked for", true, true, true},
+		{"search not asked for", true, false, false},
+		{"added unmonitored", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := &seasonsMeta{seasons: map[int][]tmdbtv.EpisodeDetail{1: episodes(1, 2)}}
+			q := openTestDB(t)
+			libraryID, _ := seedLibraryWithProfile(t, q)
+			bus := events.New(discardLogger())
+			requests := searchRequests(bus)
+			svc := NewService(q, meta, nil, bus, discardLogger())
+
+			series, err := svc.Add(context.Background(), AddRequest{
+				TMDBID: 42, LibraryID: libraryID, Monitored: tc.monitored, MonitorType: "all",
+				SearchForMissing: tc.searchForMissing,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			select {
+			case e := <-requests:
+				if !tc.want {
+					t.Fatalf("a search was requested: %+v", e)
+				}
+				if all, _ := e.Data["all_missing"].(bool); e.ShowID != series.ID || !all {
+					t.Errorf("request = %+v, want all missing episodes of series %s", e, series.ID)
+				}
+			case <-time.After(200 * time.Millisecond):
+				if tc.want {
+					t.Fatal("no search was requested")
+				}
+			}
+		})
+	}
+}
