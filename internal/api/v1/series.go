@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -170,6 +171,20 @@ type updateSeriesInput struct {
 		SeriesType        string `json:"series_type,omitempty"          doc:"standard, anime, or daily"`
 		Path              string `json:"path,omitempty"                 doc:"Absolute path on disk"`
 		MonitorNewSeasons *bool  `json:"monitor_new_seasons,omitempty"  required:"false" doc:"Whether a season announced later starts out monitored (omit to leave unchanged)"`
+	}
+}
+
+type searchMissingInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		Season *int `json:"season,omitempty" required:"false" doc:"Season number; omit to search the whole series"`
+	}
+}
+
+type searchMissingOutput struct {
+	Body struct {
+		Queued  int    `json:"queued"  doc:"Number of episodes that will be searched for"`
+		Message string `json:"message" doc:"What happens next"`
 	}
 }
 
@@ -558,6 +573,30 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 		b := seriesToBody(s)
 		setSeriesAvailability(ctx, avail, []show.Series{s}, []*seriesBody{b})
 		return &seriesOutput{Body: b}, nil
+	})
+
+	// POST /api/v1/series/{id}/search-missing: search in the background for
+	// the series' monitored episodes that have aired and have no file.
+	huma.Register(api, huma.Operation{
+		OperationID:   "search-missing-episodes",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/series/{id}/search-missing",
+		Summary:       "Search for a series' missing episodes",
+		Description:   "Queues a background search for every monitored episode that has aired and has no file, in one season or in the whole series. A season wanted in full is searched as a season pack first.",
+		Tags:          []string{"Series"},
+		DefaultStatus: http.StatusAccepted,
+	}, func(ctx context.Context, input *searchMissingInput) (*searchMissingOutput, error) {
+		queued, err := showSvc.SearchMissing(ctx, input.ID, input.Body.Season)
+		if err != nil {
+			return nil, mapShowError(err, "series")
+		}
+		out := &searchMissingOutput{}
+		out.Body.Queued = queued
+		out.Body.Message = fmt.Sprintf("Searching for %d episodes in the background. Grabs appear in the queue as they're found.", queued)
+		if queued == 0 {
+			out.Body.Message = "Nothing to search."
+		}
+		return out, nil
 	})
 
 	// DELETE /api/v1/series/{id}

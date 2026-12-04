@@ -411,6 +411,34 @@ func TestSearchRequest_AllMissingPlansTheSeries(t *testing.T) {
 	}
 }
 
+func TestSearchRequest_AllMissingOfOneSeason(t *testing.T) {
+	rec := &queueRecorder{}
+	q, idle := newTestQueue(rec)
+	h := &searchRequestHandler{
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		queue:  q,
+		listEpisodes: func(context.Context, string) ([]show.Episode, error) {
+			return []show.Episode{
+				{ID: "s1e1", SeasonNumber: 1, EpisodeNumber: 1, AirDate: "2020-01-01", Monitored: true},
+				{ID: "s1e2", SeasonNumber: 1, EpisodeNumber: 2, AirDate: "2020-01-08", Monitored: true},
+				{ID: "s2e1", SeasonNumber: 2, EpisodeNumber: 1, AirDate: "2021-01-01", Monitored: true},
+				{ID: "s2e2", SeasonNumber: 2, EpisodeNumber: 2, AirDate: "2021-01-08", Monitored: true, HasFile: true},
+			}, nil
+		},
+	}
+
+	h.handle(context.Background(), events.Event{
+		Type: events.TypeSearchRequested, ShowID: "series-1",
+		Data: map[string]any{"all_missing": true, "season": 2},
+	})
+	waitIdle(t, idle)
+
+	calls := rec.searched()
+	if len(calls) != 1 || calls[0].EpisodeID != "s2e1" || calls[0].Packs != packsNever {
+		t.Errorf("searched %+v, want only S02E01, as a single episode", calls)
+	}
+}
+
 func TestFilterPacks(t *testing.T) {
 	results := make([]indexer.SearchResult, 2)
 	results[0].Title = "Show.S01.1080p.WEB-DL.x264-GRP"

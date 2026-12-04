@@ -22,7 +22,7 @@ const (
 	// TypeSearchRequested asks for episodes that just became wanted to be
 	// searched for. Data holds either "episode_ids" ([]string) or
 	// "all_missing" (true): every aired, monitored, file-less episode of
-	// the series.
+	// the series, or of one season when "season" (int) is there too.
 	TypeSearchRequested   Type = "search_requested"
 	TypeDownloadDone      Type = "download_done"
 	TypeImportComplete    Type = "import_complete"
