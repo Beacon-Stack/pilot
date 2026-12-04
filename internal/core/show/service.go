@@ -113,6 +113,12 @@ type Episode struct {
 	RuntimeMinutes int
 }
 
+// Wanted reports whether the episode is one to search for: monitored,
+// without a file, and aired by today (a YYYY-MM-DD date).
+func (e Episode) Wanted(today string) bool {
+	return e.Monitored && !e.HasFile && e.AirDate != "" && e.AirDate <= today
+}
+
 // AddRequest carries the fields needed to add a series to the library.
 type AddRequest struct {
 	TMDBID           int
@@ -824,6 +830,43 @@ func (s *Service) GetEpisode(ctx context.Context, episodeID string) (Episode, er
 		return Episode{}, fmt.Errorf("get episode: %w", err)
 	}
 	return rowToEpisode(row), nil
+}
+
+// SearchMissing asks for the wanted episodes of a series to be searched
+// for in the background: all of them, or one season's when season is
+// set. It returns how many episodes that is. An unmonitored series has
+// none.
+func (s *Service) SearchMissing(ctx context.Context, seriesID string, season *int) (int, error) {
+	series, err := s.q.GetSeries(ctx, seriesID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrNotFound
+		}
+		return 0, fmt.Errorf("get series: %w", err)
+	}
+	if !series.Monitored {
+		return 0, nil
+	}
+	episodes, err := s.EpisodesOfSeries(ctx, seriesID)
+	if err != nil {
+		return 0, err
+	}
+	today := time.Now().UTC().Format("2006-01-02")
+	wanted := 0
+	for _, ep := range episodes {
+		if (season == nil || ep.SeasonNumber == *season) && ep.Wanted(today) {
+			wanted++
+		}
+	}
+	if wanted == 0 || s.bus == nil {
+		return wanted, nil
+	}
+	data := map[string]any{"all_missing": true}
+	if season != nil {
+		data["season"] = *season
+	}
+	s.bus.Publish(ctx, events.Event{Type: events.TypeSearchRequested, ShowID: seriesID, Data: data})
+	return wanted, nil
 }
 
 // UpdateEpisodeMonitored sets the monitored flag on a single episode.

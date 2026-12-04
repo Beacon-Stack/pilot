@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -88,6 +89,9 @@ func (h *searchRequestHandler) handle(ctx context.Context, e events.Event) {
 			h.logger.Warn("search request: listing episodes failed", "series_id", e.ShowID, "error", err)
 			return
 		}
+		if season, ok := eventInt(e.Data, "season"); ok {
+			episodes = slices.DeleteFunc(episodes, func(ep show.Episode) bool { return ep.SeasonNumber != season })
+		}
 		items = planSeriesSearch(e.ShowID, episodes, time.Now().UTC().Format("2006-01-02"))
 	} else {
 		ids, _ := e.Data["episode_ids"].([]string)
@@ -136,7 +140,7 @@ func planSeriesSearch(seriesID string, episodes []show.Episode, today string) []
 		all := bySeason[season]
 		var wanted []autoSearchParams
 		for _, ep := range all {
-			if ep.Monitored && !ep.HasFile && ep.AirDate != "" && ep.AirDate <= today {
+			if ep.Wanted(today) {
 				wanted = append(wanted, queuedEpisode(seriesID, ep.ID, ep.SeasonNumber, ep.EpisodeNumber))
 			}
 		}

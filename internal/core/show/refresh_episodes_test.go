@@ -460,3 +460,92 @@ func TestAdd_SearchForMissingRequestsASeriesSearch(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchMissing(t *testing.T) {
+	today := time.Now().UTC().Format("2006-01-02")
+	meta := &seasonsMeta{seasons: map[int][]tmdbtv.EpisodeDetail{
+		1: episodes(1, 3),
+		2: {
+			{SeasonNumber: 2, EpisodeNumber: 1, Title: "Aired", AirDate: today},
+			{SeasonNumber: 2, EpisodeNumber: 2, Title: "Upcoming", AirDate: "2099-01-01"},
+		},
+	}}
+	q := openTestDB(t)
+	libraryID, _ := seedLibraryWithProfile(t, q)
+	bus := events.New(discardLogger())
+	requests := searchRequests(bus)
+	svc := NewService(q, meta, nil, bus, discardLogger())
+	ctx := context.Background()
+	series, err := svc.Add(ctx, AddRequest{TMDBID: 42, LibraryID: libraryID, Monitored: true, MonitorType: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// S01E01 is on disk and S01E02 is unmonitored: only S01E03 is wanted in season 1.
+	eps := storedEpisodes(t, q, series.ID)
+	if err := q.UpdateEpisodeHasFile(ctx, db.UpdateEpisodeHasFileParams{HasFile: true, ID: eps[[2]int{1, 1}].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.UpdateEpisodeMonitored(ctx, eps[[2]int{1, 2}].ID, false); err != nil {
+		t.Fatal(err)
+	}
+
+	expect := func(t *testing.T, wantSeason any) {
+		t.Helper()
+		select {
+		case e := <-requests:
+			all, _ := e.Data["all_missing"].(bool)
+			if e.ShowID != series.ID || !all || e.Data["season"] != wantSeason {
+				t.Errorf("request = %+v, want all missing of series %s, season %v", e, series.ID, wantSeason)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no search was requested")
+		}
+	}
+	expectNone := func(t *testing.T) {
+		t.Helper()
+		select {
+		case e := <-requests:
+			t.Errorf("a search was requested: %+v", e)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+
+	t.Run("whole series", func(t *testing.T) {
+		got, err := svc.SearchMissing(ctx, series.ID, nil)
+		if err != nil || got != 2 {
+			t.Fatalf("got %d (err %v), want 2: S01E03 and S02E01", got, err)
+		}
+		expect(t, nil)
+	})
+	t.Run("one season", func(t *testing.T) {
+		season := 2
+		got, err := svc.SearchMissing(ctx, series.ID, &season)
+		if err != nil || got != 1 {
+			t.Fatalf("got %d (err %v), want 1: S02E01", got, err)
+		}
+		expect(t, 2)
+	})
+	t.Run("season with nothing wanted", func(t *testing.T) {
+		season := 7
+		got, err := svc.SearchMissing(ctx, series.ID, &season)
+		if err != nil || got != 0 {
+			t.Fatalf("got %d (err %v), want 0", got, err)
+		}
+		expectNone(t)
+	})
+	t.Run("unknown series", func(t *testing.T) {
+		if _, err := svc.SearchMissing(ctx, "no-such-series", nil); !errors.Is(err, ErrNotFound) {
+			t.Errorf("err = %v, want ErrNotFound", err)
+		}
+	})
+	t.Run("unmonitored series", func(t *testing.T) {
+		if _, err := svc.Update(ctx, series.ID, UpdateRequest{Monitored: false}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.SearchMissing(ctx, series.ID, nil)
+		if err != nil || got != 0 {
+			t.Fatalf("got %d (err %v), want 0", got, err)
+		}
+		expectNone(t)
+	})
+}
