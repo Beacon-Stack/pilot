@@ -34,6 +34,7 @@ type seriesBody struct {
 	AirTime             string     `json:"air_time,omitempty"               doc:"Scheduled air time"`
 	Certification       string     `json:"certification,omitempty"          doc:"Age rating"`
 	Monitored           bool       `json:"monitored"                        doc:"Whether the series is monitored for downloads"`
+	MonitorNewSeasons   bool       `json:"monitor_new_seasons"              doc:"Whether a season announced after the series was added starts out monitored"`
 	LibraryID           string     `json:"library_id"                       doc:"Parent library UUID"`
 	QualityProfileID    string     `json:"quality_profile_id"               doc:"Quality profile UUID"`
 	Path                string     `json:"path,omitempty"                   doc:"Absolute path on disk"`
@@ -161,12 +162,13 @@ type getSeriesInput struct {
 type updateSeriesInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Title            string `json:"title,omitempty"                doc:"Updated title"`
-		Monitored        bool   `json:"monitored"                      doc:"Whether to monitor the series"`
-		LibraryID        string `json:"library_id,omitempty"           doc:"Library UUID"`
-		QualityProfileID string `json:"quality_profile_id,omitempty"   doc:"Quality profile UUID"`
-		SeriesType       string `json:"series_type,omitempty"          doc:"standard, anime, or daily"`
-		Path             string `json:"path,omitempty"                 doc:"Absolute path on disk"`
+		Title             string `json:"title,omitempty"                doc:"Updated title"`
+		Monitored         bool   `json:"monitored"                      doc:"Whether to monitor the series"`
+		LibraryID         string `json:"library_id,omitempty"           doc:"Library UUID"`
+		QualityProfileID  string `json:"quality_profile_id,omitempty"   doc:"Quality profile UUID"`
+		SeriesType        string `json:"series_type,omitempty"          doc:"standard, anime, or daily"`
+		Path              string `json:"path,omitempty"                 doc:"Absolute path on disk"`
+		MonitorNewSeasons *bool  `json:"monitor_new_seasons,omitempty"  required:"false" doc:"Whether a season announced later starts out monitored (omit to leave unchanged)"`
 	}
 }
 
@@ -258,6 +260,7 @@ func seriesToBody(s show.Series) *seriesBody {
 		AirTime:             s.AirTime,
 		Certification:       s.Certification,
 		Monitored:           s.Monitored,
+		MonitorNewSeasons:   s.MonitorNewSeasons,
 		LibraryID:           s.LibraryID,
 		QualityProfileID:    s.QualityProfileID,
 		Path:                s.Path,
@@ -511,12 +514,13 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 		Tags:        []string{"Series"},
 	}, func(ctx context.Context, input *updateSeriesInput) (*seriesOutput, error) {
 		s, err := showSvc.Update(ctx, input.ID, show.UpdateRequest{
-			Title:            input.Body.Title,
-			Monitored:        input.Body.Monitored,
-			LibraryID:        input.Body.LibraryID,
-			QualityProfileID: input.Body.QualityProfileID,
-			SeriesType:       input.Body.SeriesType,
-			Path:             input.Body.Path,
+			Title:             input.Body.Title,
+			Monitored:         input.Body.Monitored,
+			LibraryID:         input.Body.LibraryID,
+			QualityProfileID:  input.Body.QualityProfileID,
+			SeriesType:        input.Body.SeriesType,
+			Path:              input.Body.Path,
+			MonitorNewSeasons: input.Body.MonitorNewSeasons,
 		})
 		if err != nil {
 			return nil, mapShowError(err, "series")
@@ -526,19 +530,26 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 		return &seriesOutput{Body: b}, nil
 	})
 
-	// POST /api/v1/series/{id}/refresh — re-fetch series-level metadata
-	// (including alternate titles) from TMDB. Used by the UI's "Refresh
-	// metadata" button to backfill alternates on series added before the
-	// alternates feature shipped, or to pick up newly-added TMDB
-	// alternates after the series has aged in the library.
+	// POST /api/v1/series/{id}/refresh — re-fetch the series from TMDB:
+	// its own details (including alternate titles), then its seasons and
+	// episodes, creating any announced since it was added. This is the
+	// UI's "Refresh metadata" button; the scheduled refresh does the
+	// seasons and episodes for every series twice a day.
 	huma.Register(api, huma.Operation{
 		OperationID: "refresh-series-metadata",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/series/{id}/refresh",
-		Summary:     "Refresh series metadata from TMDB (incl. alternate titles)",
+		Summary:     "Refresh series metadata, seasons and episodes from TMDB",
 		Tags:        []string{"Series"},
 	}, func(ctx context.Context, input *getSeriesInput) (*seriesOutput, error) {
-		s, err := showSvc.RefreshMetadata(ctx, input.ID)
+		if _, err := showSvc.RefreshMetadata(ctx, input.ID); err != nil {
+			return nil, mapShowError(err, "series")
+		}
+		if _, err := showSvc.RefreshEpisodes(ctx, input.ID); err != nil {
+			return nil, mapShowError(err, "series")
+		}
+		// Read back: new episodes change the series' episode counts.
+		s, err := showSvc.Get(ctx, input.ID)
 		if err != nil {
 			return nil, mapShowError(err, "series")
 		}

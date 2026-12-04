@@ -5,14 +5,14 @@ INSERT INTO series (
     status, series_type, monitor_type, network, air_time, certification,
     monitored, library_id, quality_profile_id, path,
     added_at, updated_at, metadata_refreshed_at, alternate_titles,
-    tvdb_id
+    tvdb_id, monitor_new_seasons
 ) VALUES (
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?,
     ?, ?, ?, ?,
-    ?
+    ?, ?
 )
 RETURNING *;
 
@@ -84,3 +84,7 @@ SELECT id, tmdb_id FROM series WHERE tvdb_id IS NULL OR imdb_id IS NULL;
 
 -- name: SetSeriesExternalIDs :exec
 UPDATE series SET imdb_id = ?, tvdb_id = ? WHERE id = ?;
+
+-- name: SetSeriesMonitorNewSeasons :one
+UPDATE series SET monitor_new_seasons = ?, updated_at = ? WHERE id = ?
+RETURNING *;
