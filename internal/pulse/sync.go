@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -116,7 +117,7 @@ func (i *Integration) SyncIndexers(ctx context.Context, indexerSvc *indexer.Serv
 			"indexer", l.Name)
 	}
 
-	i.logger.Info("pulse: indexer sync complete",
+	i.logger.Log(ctx, syncLevel(created+updated+deleted), "pulse: indexer sync complete",
 		"remote", len(remote), "created", created, "updated", updated, "skipped", skipped, "deleted", deleted)
 	return nil
 }
@@ -323,7 +324,7 @@ func (i *Integration) SyncDownloadClients(ctx context.Context, dlSvc *downloader
 			"client", l.Name)
 	}
 
-	i.logger.Info("pulse: download client sync complete",
+	i.logger.Log(ctx, syncLevel(created+updated+deleted), "pulse: download client sync complete",
 		"remote", len(remote), "created", created, "updated", updated, "skipped", skipped, "deleted", deleted)
 	return nil
 }
@@ -459,7 +460,7 @@ func (i *Integration) SyncQualityProfiles(ctx context.Context, qualitySvc *quali
 		deleted++
 	}
 
-	i.logger.Info("pulse: quality profile sync complete",
+	i.logger.Log(ctx, syncLevel(created+updated+deleted), "pulse: quality profile sync complete",
 		"remote", len(remote), "created", created, "updated", updated,
 		"skipped", skipped, "shadowed", shadowed, "deleted", deleted)
 	return nil
@@ -535,4 +536,14 @@ func qualityEqual(a, b plugin.Quality) bool {
 		a.AudioCodec == b.AudioCodec &&
 		a.AudioChannels == b.AudioChannels &&
 		a.Name == b.Name
+}
+
+// syncLevel is the level for a "sync complete" line. A sync runs every
+// few minutes and nearly always finds nothing to do; only one that
+// changed something is worth a line at INFO.
+func syncLevel(changed int) slog.Level {
+	if changed > 0 {
+		return slog.LevelInfo
+	}
+	return slog.LevelDebug
 }

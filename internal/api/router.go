@@ -116,7 +116,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	r.Use(middleware.SecurityHeaders)
 	// 1 MiB, except the database restore upload, which limits itself.
 	r.Use(middleware.MaxRequestBodySize(1<<20, restorePath))
-	r.Use(middleware.RequestLogger(cfg.Logger))
+	r.Use(beaconlog.RequestLogger(cfg.Logger, beaconlog.RequestOptions{}))
 	r.Use(middleware.Recovery(cfg.Logger))
 
 	// Unauthenticated health check for load balancers / container probes.
