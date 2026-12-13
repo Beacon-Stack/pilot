@@ -8,6 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/beacon-stack/pilot/internal/core/renamer"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
@@ -70,9 +73,26 @@ func (s *Service) ListFiles(ctx context.Context, seriesID string) ([]db.EpisodeF
 }
 
 // DeleteFile removes an episode_file record.  When deleteFromDisk is true it
-// also removes the underlying file from the filesystem and marks the episode as
-// no longer having a file.
+// also removes the underlying file from the filesystem. The episode is
+// marked as having no file only when this was its last one.
 func (s *Service) DeleteFile(ctx context.Context, fileID string, deleteFromDisk bool) error {
+	return s.DeleteFileWith(ctx, fileID, DeleteFileOptions{FromDisk: deleteFromDisk})
+}
+
+// DeleteFileOptions says how DeleteFileWith treats the file and its
+// episode.
+type DeleteFileOptions struct {
+	// FromDisk removes the file itself too, into the recycle bin when one
+	// is set. A file that cannot be removed keeps its record.
+	FromDisk bool
+	// Hold holds the episode when its last file goes: nothing automatic
+	// fetches it again until a person asks (see EndHold).
+	Hold bool
+}
+
+// DeleteFileWith removes an episode_file record as DeleteFile does, with
+// options.
+func (s *Service) DeleteFileWith(ctx context.Context, fileID string, opts DeleteFileOptions) error {
 	f, err := s.q.GetEpisodeFile(ctx, fileID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -81,7 +101,7 @@ func (s *Service) DeleteFile(ctx context.Context, fileID string, deleteFromDisk 
 		return fmt.Errorf("get episode file %q: %w", fileID, err)
 	}
 
-	if deleteFromDisk {
+	if opts.FromDisk {
 		if s.recycle != nil {
 			if _, rmErr := s.recycle.Delete(ctx, f.Path, s.libraryRootFor(ctx, f.SeriesID)); rmErr != nil {
 				return fmt.Errorf("remove file from disk %q: %w", f.Path, rmErr)
@@ -94,23 +114,107 @@ func (s *Service) DeleteFile(ctx context.Context, fileID string, deleteFromDisk 
 	if err := s.q.DeleteEpisodeFile(ctx, fileID); err != nil {
 		return fmt.Errorf("delete episode_file record %q: %w", fileID, err)
 	}
-	s.subs.Removed(fileID, deleteFromDisk)
+	s.subs.Removed(fileID, opts.FromDisk)
 
-	// Clear has_file on the associated episode.
-	ep, err := s.q.GetEpisode(ctx, f.EpisodeID)
-	if err == nil {
-		_, _ = s.q.UpdateEpisode(ctx, db.UpdateEpisodeParams{
-			ID:             ep.ID,
-			Title:          ep.Title,
-			Overview:       ep.Overview,
-			AirDate:        ep.AirDate,
-			HasFile:        false,
-			StillPath:      ep.StillPath,
-			RuntimeMinutes: ep.RuntimeMinutes,
-		})
+	// The episode still has a file while another one is recorded for it.
+	remaining, err := s.q.ListEpisodeFilesByEpisodeID(ctx, f.EpisodeID)
+	if err != nil {
+		return fmt.Errorf("list remaining files of episode %q: %w", f.EpisodeID, err)
 	}
-
+	if len(remaining) > 0 {
+		return nil
+	}
+	if err := s.q.UpdateEpisodeHasFile(ctx, db.UpdateEpisodeHasFileParams{HasFile: false, ID: f.EpisodeID}); err != nil {
+		return fmt.Errorf("clear has_file on episode %q: %w", f.EpisodeID, err)
+	}
+	if opts.Hold {
+		now := time.Now().UTC().Format(time.RFC3339)
+		if err := s.q.HoldEpisode(ctx, db.HoldEpisodeParams{HeldSince: &now, ID: f.EpisodeID}); err != nil {
+			return fmt.Errorf("hold episode %q: %w", f.EpisodeID, err)
+		}
+	}
 	return nil
+}
+
+// EndHold ends an episode's hold, so Pilot fetches it again as usual, and
+// returns the episode. Call it when a person asks for the episode. An
+// episode that is not held is fine; one that does not exist is
+// ErrNotFound.
+func (s *Service) EndHold(ctx context.Context, episodeID string) (Episode, error) {
+	row, err := s.q.EndEpisodeHoldReturning(ctx, episodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Episode{}, ErrNotFound
+	}
+	if err != nil {
+		return Episode{}, fmt.Errorf("end hold on episode %q: %w", episodeID, err)
+	}
+	return rowToEpisode(row), nil
+}
+
+// EndSeasonHolds ends the holds of every episode of a season: a person
+// asked for the whole season.
+func (s *Service) EndSeasonHolds(ctx context.Context, seriesID string, season int) error {
+	if err := s.q.EndSeasonHolds(ctx, db.EndSeasonHoldsParams{SeriesID: seriesID, SeasonNumber: int64(season)}); err != nil {
+		return fmt.Errorf("end holds of season %d of series %q: %w", season, seriesID, err)
+	}
+	return nil
+}
+
+// HeldInSeason returns how many episodes of a season are held.
+func (s *Service) HeldInSeason(ctx context.Context, seriesID string, season int) (int64, error) {
+	return s.q.CountHeldEpisodesInSeason(ctx, db.CountHeldEpisodesInSeasonParams{SeriesID: seriesID, SeasonNumber: int64(season)})
+}
+
+// EpisodeByNumber returns a series' episode by its season and episode
+// numbers, or ErrNotFound.
+func (s *Service) EpisodeByNumber(ctx context.Context, seriesID string, season, episode int) (Episode, error) {
+	row, err := s.q.GetEpisodeByNumber(ctx, db.GetEpisodeByNumberParams{
+		SeriesID: seriesID, SeasonNumber: int64(season), EpisodeNumber: int64(episode),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return Episode{}, ErrNotFound
+	}
+	if err != nil {
+		return Episode{}, fmt.Errorf("get episode S%02dE%02d: %w", season, episode, err)
+	}
+	return rowToEpisode(row), nil
+}
+
+// RestoredFile is a file put back on disk after it was removed, with what
+// was known of it before.
+type RestoredFile struct {
+	EpisodeID   string
+	SeriesID    string
+	Path        string
+	SizeBytes   int64
+	QualityJSON string
+	ImportedAt  string
+	GrabID      *string
+}
+
+// RestoreFile makes the record of a file that was removed and is back on
+// disk, marks its episode as having a file and ends its hold. It returns
+// the new record's id.
+func (s *Service) RestoreFile(ctx context.Context, f RestoredFile) (string, error) {
+	id := uuid.NewString()
+	now := time.Now().UTC().Format(time.RFC3339)
+	importedAt := f.ImportedAt
+	if importedAt == "" {
+		importedAt = now
+	}
+	if _, err := s.q.CreateEpisodeFile(ctx, db.CreateEpisodeFileParams{
+		ID: id, EpisodeID: f.EpisodeID, SeriesID: f.SeriesID, Path: f.Path, SizeBytes: f.SizeBytes,
+		QualityJson: f.QualityJSON, ImportedAt: importedAt, IndexedAt: now, GrabID: f.GrabID,
+	}); err != nil {
+		return "", fmt.Errorf("record restored file: %w", err)
+	}
+	if err := s.q.UpdateEpisodeHasFile(ctx, db.UpdateEpisodeHasFileParams{HasFile: true, ID: f.EpisodeID}); err != nil {
+		return id, fmt.Errorf("mark episode %q as having a file: %w", f.EpisodeID, err)
+	}
+	if err := s.q.EndEpisodeHold(ctx, f.EpisodeID); err != nil {
+		return id, fmt.Errorf("end hold on episode %q: %w", f.EpisodeID, err)
+	}
+	return id, nil
 }
 
 // RenameFiles computes (and optionally applies) renames for all episode files

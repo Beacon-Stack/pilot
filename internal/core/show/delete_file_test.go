@@ -10,6 +10,9 @@ import (
 type deleteFileMock struct {
 	db.Querier
 	deleted []string
+	// others are the files the episode still has after the delete.
+	others  []db.EpisodeFile
+	hasFile []bool // values written to has_file
 }
 
 func (m *deleteFileMock) GetEpisodeFile(_ context.Context, id string) (db.EpisodeFile, error) {
@@ -25,11 +28,12 @@ func (m *deleteFileMock) DeleteEpisodeFile(_ context.Context, id string) error {
 	m.deleted = append(m.deleted, id)
 	return nil
 }
-func (m *deleteFileMock) GetEpisode(_ context.Context, id string) (db.Episode, error) {
-	return db.Episode{ID: id}, nil
+func (m *deleteFileMock) ListEpisodeFilesByEpisodeID(context.Context, string) ([]db.EpisodeFile, error) {
+	return m.others, nil
 }
-func (m *deleteFileMock) UpdateEpisode(_ context.Context, arg db.UpdateEpisodeParams) (db.Episode, error) {
-	return db.Episode{ID: arg.ID}, nil
+func (m *deleteFileMock) UpdateEpisodeHasFile(_ context.Context, arg db.UpdateEpisodeHasFileParams) error {
+	m.hasFile = append(m.hasFile, arg.HasFile)
+	return nil
 }
 
 type fakeRecycler struct{ path, root string }
@@ -64,5 +68,28 @@ func TestDeleteFile_FromDiskUsesRecycleBin(t *testing.T) {
 	}
 	if r2.path != "" {
 		t.Fatal("file recycled although delete_from_disk was false")
+	}
+}
+
+// An episode with another file left still has a file: deleting one of
+// two copies used to clear has_file, and the episode was searched for
+// again although it was on disk.
+func TestDeleteFile_EpisodeWithAnotherFileKeepsHasFile(t *testing.T) {
+	m := &deleteFileMock{others: []db.EpisodeFile{{ID: "f-2", EpisodeID: "ep-1"}}}
+	svc := NewService(m, nil, nil, nil, discardLogger())
+	if err := svc.DeleteFile(context.Background(), "f-1", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.hasFile) != 0 {
+		t.Fatalf("has_file written %v; the episode still has a file", m.hasFile)
+	}
+
+	// The last file going clears it.
+	m.others = nil
+	if err := svc.DeleteFile(context.Background(), "f-1", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.hasFile) != 1 || m.hasFile[0] {
+		t.Fatalf("has_file written %v; want false once the last file went", m.hasFile)
 	}
 }

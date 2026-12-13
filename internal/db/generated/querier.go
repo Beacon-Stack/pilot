@@ -14,6 +14,12 @@ type Querier interface {
 	// cleanup removed the torrent. download_status stays 'completed' --
 	// the grab did succeed; only the client-side artifact is gone.
 	ClearGrabClientItem(ctx context.Context, id string) error
+	// On startup: a removal that was under way when Pilot stopped did not
+	// finish, and the request waits again.
+	ClearRemovalChecks(ctx context.Context) error
+	// On startup: a restore that was under way when Pilot stopped did not
+	// finish.
+	ClearRestores(ctx context.Context) error
 	CountActivities(ctx context.Context, arg CountActivitiesParams) (int64, error)
 	CountAllEpisodes(ctx context.Context) (int64, error)
 	CountBlocklist(ctx context.Context) (int64, error)
@@ -21,11 +27,13 @@ type Querier interface {
 	CountEpisodesBySeriesID(ctx context.Context, seriesID string) (int64, error)
 	CountEpisodesWithFile(ctx context.Context) (int64, error)
 	CountEpisodesWithFileBySeriesID(ctx context.Context, seriesID string) (int64, error)
+	CountHeldEpisodesInSeason(ctx context.Context, arg CountHeldEpisodesInSeasonParams) (int64, error)
 	// Missing = aired, no file, and both the episode and its series are
 	// monitored (season monitoring cascades to episodes). An unmonitored
 	// series' episodes are not wanted, as in Sonarr.
 	CountMissingEpisodes(ctx context.Context) (int64, error)
 	CountMonitoredEpisodes(ctx context.Context) (int64, error)
+	CountPendingRemovalRequests(ctx context.Context) (int64, error)
 	// Circuit breaker for auto-re-search: how many stall- or download-failure
 	// blocklist entries exist for this (series, episode) within the last 24
 	// hours? Both kinds share one retry budget per episode.
@@ -50,6 +58,8 @@ type Querier interface {
 	CreateQualityProfile(ctx context.Context, arg CreateQualityProfileParams) (QualityProfile, error)
 	CreateReleaseProfile(ctx context.Context, arg CreateReleaseProfileParams) (ReleaseProfile, error)
 	CreateRemotePathMapping(ctx context.Context, arg CreateRemotePathMappingParams) (RemotePathMapping, error)
+	CreateRemovalRequest(ctx context.Context, arg CreateRemovalRequestParams) (RemovalRequest, error)
+	CreateRemovedFile(ctx context.Context, arg CreateRemovedFileParams) (RemovedFile, error)
 	CreateSeason(ctx context.Context, arg CreateSeasonParams) (Season, error)
 	CreateSeries(ctx context.Context, arg CreateSeriesParams) (Series, error)
 	DeleteBlocklistEntry(ctx context.Context, id string) error
@@ -70,8 +80,15 @@ type Querier interface {
 	DeleteSetting(ctx context.Context, key string) error
 	DeleteUnmappedFolder(ctx context.Context, id string) error
 	DetachQualityProfileFromPulse(ctx context.Context, id string) error
+	EndEpisodeHold(ctx context.Context, id string) error
+	EndEpisodeHoldReturning(ctx context.Context, id string) (Episode, error)
+	EndSeasonHolds(ctx context.Context, arg EndSeasonHoldsParams) error
+	FailRemovalCheck(ctx context.Context, arg FailRemovalCheckParams) error
+	FailRestore(ctx context.Context, arg FailRestoreParams) error
+	FinishRestore(ctx context.Context, arg FinishRestoreParams) error
 	GetDownloadClientConfig(ctx context.Context, id string) (DownloadClientConfig, error)
 	GetEpisode(ctx context.Context, id string) (Episode, error)
+	GetEpisodeByNumber(ctx context.Context, arg GetEpisodeByNumberParams) (Episode, error)
 	GetEpisodeFile(ctx context.Context, id string) (EpisodeFile, error)
 	GetEpisodeFileByPath(ctx context.Context, path string) (EpisodeFile, error)
 	GetGrabByID(ctx context.Context, id string) (GrabHistory, error)
@@ -79,18 +96,27 @@ type Querier interface {
 	GetGrabStats(ctx context.Context) (GetGrabStatsRow, error)
 	GetImportListConfig(ctx context.Context, id string) (ImportListConfig, error)
 	GetIndexerConfig(ctx context.Context, id string) (IndexerConfig, error)
+	// The grab an episode file most likely came from when its import did not
+	// record one: the episode's last completed grab, or a season pack of its
+	// season, grabbed no later than the file was imported.
+	GetLastCompletedGrabForEpisodeBefore(ctx context.Context, arg GetLastCompletedGrabForEpisodeBeforeParams) (GrabHistory, error)
 	GetLibrary(ctx context.Context, id string) (Library, error)
 	GetMediaManagement(ctx context.Context) (MediaManagement, error)
 	GetMediaServerConfig(ctx context.Context, id string) (MediaServerConfig, error)
+	GetPendingRemovalRequestByPath(ctx context.Context, path string) (RemovalRequest, error)
 	GetQualityProfile(ctx context.Context, id string) (QualityProfile, error)
 	GetReleaseProfile(ctx context.Context, id string) (ReleaseProfile, error)
 	GetRemotePathMapping(ctx context.Context, id string) (RemotePathMapping, error)
+	GetRemovalRequest(ctx context.Context, id string) (RemovalRequest, error)
+	GetRemovedFile(ctx context.Context, id string) (RemovedFile, error)
+	GetRemovedFileByRequest(ctx context.Context, removalRequestID string) (RemovedFile, error)
 	GetSeries(ctx context.Context, id string) (Series, error)
 	GetSeriesByTMDBID(ctx context.Context, tmdbID int64) (Series, error)
 	GetSeriesYearDistribution(ctx context.Context) ([]GetSeriesYearDistributionRow, error)
 	GetSetting(ctx context.Context, key string) (string, error)
 	GetTopIndexers(ctx context.Context) ([]GetTopIndexersRow, error)
 	GetUnmappedFolder(ctx context.Context, id string) (UnmappedFolder, error)
+	HoldEpisode(ctx context.Context, arg HoldEpisodeParams) error
 	InsertActivity(ctx context.Context, arg InsertActivityParams) error
 	InsertStatsSnapshot(ctx context.Context, arg InsertStatsSnapshotParams) error
 	InsertUnmappedFolder(ctx context.Context, arg InsertUnmappedFolderParams) error
@@ -159,6 +185,8 @@ type Querier interface {
 	ListQualityProfiles(ctx context.Context) ([]QualityProfile, error)
 	ListReleaseProfiles(ctx context.Context) ([]ReleaseProfile, error)
 	ListRemotePathMappings(ctx context.Context) ([]RemotePathMapping, error)
+	ListRemovalRequestsByStatus(ctx context.Context, arg ListRemovalRequestsByStatusParams) ([]RemovalRequest, error)
+	ListRemovedFiles(ctx context.Context, limit int64) ([]RemovedFile, error)
 	ListSeasonsBySeriesID(ctx context.Context, seriesID string) ([]Season, error)
 	ListSeries(ctx context.Context, arg ListSeriesParams) ([]Series, error)
 	ListSeriesByLibrary(ctx context.Context, arg ListSeriesByLibraryParams) ([]Series, error)
@@ -196,12 +224,20 @@ type Querier interface {
 	// A release whose advertised and tracker-reported seed counts are both
 	// known. A later check of the same release replaces the earlier one.
 	RecordIndexerSeedCheck(ctx context.Context, arg RecordIndexerSeedCheckParams) error
+	ResolveRemovalRequest(ctx context.Context, arg ResolveRemovalRequestParams) (int64, error)
 	SetGrabImportState(ctx context.Context, arg SetGrabImportStateParams) error
 	SetObservedSeeds(ctx context.Context, arg SetObservedSeedsParams) error
+	SetRemovalRequestError(ctx context.Context, arg SetRemovalRequestErrorParams) error
 	SetSeriesExternalIDs(ctx context.Context, arg SetSeriesExternalIDsParams) error
 	SetSeriesMonitorNewSeasons(ctx context.Context, arg SetSeriesMonitorNewSeasonsParams) (Series, error)
 	SetSetting(ctx context.Context, arg SetSettingParams) error
 	SetUnmappedFolderIgnored(ctx context.Context, arg SetUnmappedFolderIgnoredParams) error
+	// Claims a waiting request for removal; 0 rows when it is not waiting or
+	// is already being removed.
+	StartRemovalCheck(ctx context.Context, arg StartRemovalCheckParams) (int64, error)
+	// Claims a record for putting its file back; 0 rows when it was already
+	// put back or is being put back.
+	StartRestore(ctx context.Context, arg StartRestoreParams) (int64, error)
 	SumEpisodeFileSize(ctx context.Context) (interface{}, error)
 	UpdateDownloadClientConfig(ctx context.Context, arg UpdateDownloadClientConfigParams) (DownloadClientConfig, error)
 	UpdateEpisode(ctx context.Context, arg UpdateEpisodeParams) (Episode, error)
@@ -225,6 +261,8 @@ type Querier interface {
 	UpdateLibrary(ctx context.Context, arg UpdateLibraryParams) (Library, error)
 	UpdateMediaManagement(ctx context.Context, arg UpdateMediaManagementParams) (MediaManagement, error)
 	UpdateMediaServerConfig(ctx context.Context, arg UpdateMediaServerConfigParams) (MediaServerConfig, error)
+	// A file marked again: the new request's details replace the old ones.
+	UpdatePendingRemovalRequest(ctx context.Context, arg UpdatePendingRemovalRequestParams) (RemovalRequest, error)
 	UpdateQualityDefinitionSizes(ctx context.Context, arg UpdateQualityDefinitionSizesParams) error
 	UpdateQualityProfile(ctx context.Context, arg UpdateQualityProfileParams) (QualityProfile, error)
 	UpdateReleaseProfile(ctx context.Context, arg UpdateReleaseProfileParams) (ReleaseProfile, error)

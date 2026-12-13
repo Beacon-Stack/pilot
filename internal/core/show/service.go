@@ -111,12 +111,16 @@ type Episode struct {
 	HasFile        bool
 	StillPath      string
 	RuntimeMinutes int
+	// HeldSince is set while the episode is held: its last file was
+	// removed through a removal request, and nothing automatic fetches it
+	// again until a person asks for it or a file for it is imported.
+	HeldSince *time.Time
 }
 
 // Wanted reports whether the episode is one to search for: monitored,
-// without a file, and aired by today (a YYYY-MM-DD date).
+// without a file, aired by today (a YYYY-MM-DD date), and not held.
 func (e Episode) Wanted(today string) bool {
-	return e.Monitored && !e.HasFile && e.AirDate != "" && e.AirDate <= today
+	return e.Monitored && !e.HasFile && e.AirDate != "" && e.AirDate <= today && e.HeldSince == nil
 }
 
 // AddRequest carries the fields needed to add a series to the library.
@@ -1036,7 +1040,20 @@ func rowToEpisode(row db.Episode) Episode {
 		HasFile:        row.HasFile,
 		StillPath:      row.StillPath,
 		RuntimeMinutes: int(row.RuntimeMinutes),
+		HeldSince:      parseHeld(row.HeldSince),
 	}
+}
+
+// parseHeld reads episodes.held_since.
+func parseHeld(v *string) *time.Time {
+	if v == nil {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339, *v)
+	if err != nil {
+		return nil
+	}
+	return &t
 }
 
 func sortTitle(title string) string {

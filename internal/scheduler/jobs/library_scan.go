@@ -337,6 +337,13 @@ func importScannedFile(
 				"error", err,
 			)
 		}
+		// A file for it is here: a hold set when its file was removed ends.
+		if err := q.EndEpisodeHold(ctx, ep.ID); err != nil {
+			logger.Warn("library scan: failed to end the episode's hold",
+				"episode_id", ep.ID,
+				"error", err,
+			)
+		}
 
 		logger.Info("library scan: indexed episode file",
 			"series", series.Title,

@@ -1,6 +1,6 @@
 -- name: CreateEpisodeFile :one
-INSERT INTO episode_files (id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO episode_files (id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at, grab_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- name: GetEpisodeFile :one

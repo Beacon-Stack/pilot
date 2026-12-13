@@ -408,3 +408,22 @@ func TestFileReconciler_AllFilesGoneFlipsHasFile(t *testing.T) {
 		t.Errorf("flipped = %+v, want ep-1 → false once", got)
 	}
 }
+
+// A completed grab whose episode is held (its file was removed on
+// purpose through a removal request) is no import to retry.
+func TestFileReconciler_HeldEpisodeNoRetry(t *testing.T) {
+	held := "2026-12-13T00:00:00Z"
+	q := &reconcilerMockQuerier{
+		episodes: map[string]db.Episode{
+			"ep-held": {ID: "ep-held", SeriesID: "s-1", HasFile: false, HeldSince: &held},
+		},
+		completedGrabs: []db.GrabHistory{{ID: "g-1", SeriesID: "s-1", EpisodeID: ptrStr("ep-held")}},
+	}
+	_, retry, err := runFileExistenceReconciler(context.Background(), q, nil, nullLogger(), time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retry != 0 {
+		t.Errorf("retries = %d for a held episode; want 0", retry)
+	}
+}

@@ -32,6 +32,22 @@ func (q *Queries) CountEpisodesWithFileBySeriesID(ctx context.Context, seriesID 
 	return count, err
 }
 
+const countHeldEpisodesInSeason = `-- name: CountHeldEpisodesInSeason :one
+SELECT COUNT(*) FROM episodes WHERE series_id = ? AND season_number = ? AND held_since IS NOT NULL
+`
+
+type CountHeldEpisodesInSeasonParams struct {
+	SeriesID     string `json:"seriesId"`
+	SeasonNumber int64  `json:"seasonNumber"`
+}
+
+func (q *Queries) CountHeldEpisodesInSeason(ctx context.Context, arg CountHeldEpisodesInSeasonParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countHeldEpisodesInSeason, arg.SeriesID, arg.SeasonNumber)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMissingEpisodes = `-- name: CountMissingEpisodes :one
 
 SELECT COUNT(*) FROM episodes e
@@ -60,7 +76,7 @@ INSERT INTO episodes (
     ?, ?, ?, ?, ?, ?,
     ?, ?
 )
-RETURNING id, series_id, season_id, season_number, episode_number, absolute_number, air_date, title, overview, monitored, has_file, still_path, runtime_minutes
+RETURNING id, series_id, season_id, season_number, episode_number, absolute_number, air_date, title, overview, monitored, has_file, still_path, runtime_minutes, held_since
 `
 
 type CreateEpisodeParams struct {
@@ -110,12 +126,62 @@ func (q *Queries) CreateEpisode(ctx context.Context, arg CreateEpisodeParams) (E
 		&i.HasFile,
 		&i.StillPath,
 		&i.RuntimeMinutes,
+		&i.HeldSince,
 	)
 	return i, err
 }
 
+const endEpisodeHold = `-- name: EndEpisodeHold :exec
+UPDATE episodes SET held_since = NULL WHERE id = ?
+`
+
+func (q *Queries) EndEpisodeHold(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, endEpisodeHold, id)
+	return err
+}
+
+const endEpisodeHoldReturning = `-- name: EndEpisodeHoldReturning :one
+UPDATE episodes SET held_since = NULL WHERE id = ? RETURNING id, series_id, season_id, season_number, episode_number, absolute_number, air_date, title, overview, monitored, has_file, still_path, runtime_minutes, held_since
+`
+
+func (q *Queries) EndEpisodeHoldReturning(ctx context.Context, id string) (Episode, error) {
+	row := q.db.QueryRowContext(ctx, endEpisodeHoldReturning, id)
+	var i Episode
+	err := row.Scan(
+		&i.ID,
+		&i.SeriesID,
+		&i.SeasonID,
+		&i.SeasonNumber,
+		&i.EpisodeNumber,
+		&i.AbsoluteNumber,
+		&i.AirDate,
+		&i.Title,
+		&i.Overview,
+		&i.Monitored,
+		&i.HasFile,
+		&i.StillPath,
+		&i.RuntimeMinutes,
+		&i.HeldSince,
+	)
+	return i, err
+}
+
+const endSeasonHolds = `-- name: EndSeasonHolds :exec
+UPDATE episodes SET held_since = NULL WHERE series_id = ? AND season_number = ?
+`
+
+type EndSeasonHoldsParams struct {
+	SeriesID     string `json:"seriesId"`
+	SeasonNumber int64  `json:"seasonNumber"`
+}
+
+func (q *Queries) EndSeasonHolds(ctx context.Context, arg EndSeasonHoldsParams) error {
+	_, err := q.db.ExecContext(ctx, endSeasonHolds, arg.SeriesID, arg.SeasonNumber)
+	return err
+}
+
 const getEpisode = `-- name: GetEpisode :one
-SELECT id, series_id, season_id, season_number, episode_number, absolute_number, air_date, title, overview, monitored, has_file, still_path, runtime_minutes FROM episodes WHERE id = ?
+SELECT id, series_id, season_id, season_number, episode_number, absolute_number, air_date, title, overview, monitored, has_file, still_path, runtime_minutes, held_since FROM episodes WHERE id = ?
 `
 
 func (q *Queries) GetEpisode(ctx context.Context, id string) (Episode, error) {
@@ -135,8 +201,55 @@ func (q *Queries) GetEpisode(ctx context.Context, id string) (Episode, error) {
 		&i.HasFile,
 		&i.StillPath,
 		&i.RuntimeMinutes,
+		&i.HeldSince,
 	)
 	return i, err
+}
+
+const getEpisodeByNumber = `-- name: GetEpisodeByNumber :one
+SELECT id, series_id, season_id, season_number, episode_number, absolute_number, air_date, title, overview, monitored, has_file, still_path, runtime_minutes, held_since FROM episodes WHERE series_id = ? AND season_number = ? AND episode_number = ?
+`
+
+type GetEpisodeByNumberParams struct {
+	SeriesID      string `json:"seriesId"`
+	SeasonNumber  int64  `json:"seasonNumber"`
+	EpisodeNumber int64  `json:"episodeNumber"`
+}
+
+func (q *Queries) GetEpisodeByNumber(ctx context.Context, arg GetEpisodeByNumberParams) (Episode, error) {
+	row := q.db.QueryRowContext(ctx, getEpisodeByNumber, arg.SeriesID, arg.SeasonNumber, arg.EpisodeNumber)
+	var i Episode
+	err := row.Scan(
+		&i.ID,
+		&i.SeriesID,
+		&i.SeasonID,
+		&i.SeasonNumber,
+		&i.EpisodeNumber,
+		&i.AbsoluteNumber,
+		&i.AirDate,
+		&i.Title,
+		&i.Overview,
+		&i.Monitored,
+		&i.HasFile,
+		&i.StillPath,
+		&i.RuntimeMinutes,
+		&i.HeldSince,
+	)
+	return i, err
+}
+
+const holdEpisode = `-- name: HoldEpisode :exec
+UPDATE episodes SET held_since = ? WHERE id = ?
+`
+
+type HoldEpisodeParams struct {
+	HeldSince *string `json:"heldSince"`
+	ID        string  `json:"id"`
+}
+
+func (q *Queries) HoldEpisode(ctx context.Context, arg HoldEpisodeParams) error {
+	_, err := q.db.ExecContext(ctx, holdEpisode, arg.HeldSince, arg.ID)
+	return err
 }
 
 const listEpisodeCountsBySeriesIDs = `-- name: ListEpisodeCountsBySeriesIDs :many
@@ -258,7 +371,7 @@ func (q *Queries) ListEpisodesByAirDateRange(ctx context.Context, arg ListEpisod
 }
 
 const listEpisodesBySeasonID = `-- name: ListEpisodesBySeasonID :many
-SELECT id, series_id, season_id, season_number, episode_number, absolute_number, air_date, title, overview, monitored, has_file, still_path, runtime_minutes FROM episodes WHERE season_id = ? ORDER BY episode_number ASC
+SELECT id, series_id, season_id, season_number, episode_number, absolute_number, air_date, title, overview, monitored, has_file, still_path, runtime_minutes, held_since FROM episodes WHERE season_id = ? ORDER BY episode_number ASC
 `
 
 func (q *Queries) ListEpisodesBySeasonID(ctx context.Context, seasonID string) ([]Episode, error) {
@@ -284,6 +397,7 @@ func (q *Queries) ListEpisodesBySeasonID(ctx context.Context, seasonID string) (
 			&i.HasFile,
 			&i.StillPath,
 			&i.RuntimeMinutes,
+			&i.HeldSince,
 		); err != nil {
 			return nil, err
 		}
@@ -299,7 +413,7 @@ func (q *Queries) ListEpisodesBySeasonID(ctx context.Context, seasonID string) (
 }
 
 const listEpisodesBySeriesID = `-- name: ListEpisodesBySeriesID :many
-SELECT id, series_id, season_id, season_number, episode_number, absolute_number, air_date, title, overview, monitored, has_file, still_path, runtime_minutes FROM episodes WHERE series_id = ? ORDER BY season_number ASC, episode_number ASC
+SELECT id, series_id, season_id, season_number, episode_number, absolute_number, air_date, title, overview, monitored, has_file, still_path, runtime_minutes, held_since FROM episodes WHERE series_id = ? ORDER BY season_number ASC, episode_number ASC
 `
 
 func (q *Queries) ListEpisodesBySeriesID(ctx context.Context, seriesID string) ([]Episode, error) {
@@ -325,6 +439,7 @@ func (q *Queries) ListEpisodesBySeriesID(ctx context.Context, seriesID string) (
 			&i.HasFile,
 			&i.StillPath,
 			&i.RuntimeMinutes,
+			&i.HeldSince,
 		); err != nil {
 			return nil, err
 		}
@@ -340,7 +455,7 @@ func (q *Queries) ListEpisodesBySeriesID(ctx context.Context, seriesID string) (
 }
 
 const listMissingEpisodesWithSeries = `-- name: ListMissingEpisodesWithSeries :many
-SELECT e.id, e.series_id, e.season_id, e.season_number, e.episode_number, e.absolute_number, e.air_date, e.title, e.overview, e.monitored, e.has_file, e.still_path, e.runtime_minutes, s.title as series_title
+SELECT e.id, e.series_id, e.season_id, e.season_number, e.episode_number, e.absolute_number, e.air_date, e.title, e.overview, e.monitored, e.has_file, e.still_path, e.runtime_minutes, s.title as series_title, e.held_since
 FROM episodes e
 JOIN series s ON s.id = e.series_id
 WHERE s.monitored = 1 AND e.monitored = 1 AND e.has_file = 0
@@ -369,6 +484,7 @@ type ListMissingEpisodesWithSeriesRow struct {
 	StillPath      string  `json:"stillPath"`
 	RuntimeMinutes int64   `json:"runtimeMinutes"`
 	SeriesTitle    string  `json:"seriesTitle"`
+	HeldSince      *string `json:"heldSince"`
 }
 
 func (q *Queries) ListMissingEpisodesWithSeries(ctx context.Context, arg ListMissingEpisodesWithSeriesParams) ([]ListMissingEpisodesWithSeriesRow, error) {
@@ -395,6 +511,7 @@ func (q *Queries) ListMissingEpisodesWithSeries(ctx context.Context, arg ListMis
 			&i.StillPath,
 			&i.RuntimeMinutes,
 			&i.SeriesTitle,
+			&i.HeldSince,
 		); err != nil {
 			return nil, err
 		}
@@ -418,7 +535,7 @@ UPDATE episodes SET
     still_path = ?,
     runtime_minutes = ?
 WHERE id = ?
-RETURNING id, series_id, season_id, season_number, episode_number, absolute_number, air_date, title, overview, monitored, has_file, still_path, runtime_minutes
+RETURNING id, series_id, season_id, season_number, episode_number, absolute_number, air_date, title, overview, monitored, has_file, still_path, runtime_minutes, held_since
 `
 
 type UpdateEpisodeParams struct {
@@ -456,6 +573,7 @@ func (q *Queries) UpdateEpisode(ctx context.Context, arg UpdateEpisodeParams) (E
 		&i.HasFile,
 		&i.StillPath,
 		&i.RuntimeMinutes,
+		&i.HeldSince,
 	)
 	return i, err
 }

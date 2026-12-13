@@ -195,6 +195,67 @@ func (q *Queries) GetGrabByInfoHash(ctx context.Context, infoHash *string) (Grab
 	return i, err
 }
 
+const getLastCompletedGrabForEpisodeBefore = `-- name: GetLastCompletedGrabForEpisodeBefore :one
+SELECT id, series_id, episode_id, season_number, indexer_id, release_guid, release_title, release_source, release_resolution, release_codec, release_hdr, protocol, size, download_client_id, client_item_id, download_status, downloaded_bytes, score_breakdown, grabbed_at, source, info_hash, import_status, imported_at, import_error, content_path, import_attempts, import_last_attempt_at FROM grab_history
+WHERE series_id = ?1
+  AND download_status = 'completed'
+  AND grabbed_at <= ?2
+  AND (episode_id = ?3
+       OR ((episode_id IS NULL OR episode_id = '') AND season_number = ?4))
+ORDER BY grabbed_at DESC
+LIMIT 1
+`
+
+type GetLastCompletedGrabForEpisodeBeforeParams struct {
+	SeriesID     string  `json:"seriesId"`
+	Before       string  `json:"before"`
+	EpisodeID    *string `json:"episodeId"`
+	SeasonNumber *int64  `json:"seasonNumber"`
+}
+
+// The grab an episode file most likely came from when its import did not
+// record one: the episode's last completed grab, or a season pack of its
+// season, grabbed no later than the file was imported.
+func (q *Queries) GetLastCompletedGrabForEpisodeBefore(ctx context.Context, arg GetLastCompletedGrabForEpisodeBeforeParams) (GrabHistory, error) {
+	row := q.db.QueryRowContext(ctx, getLastCompletedGrabForEpisodeBefore,
+		arg.SeriesID,
+		arg.Before,
+		arg.EpisodeID,
+		arg.SeasonNumber,
+	)
+	var i GrabHistory
+	err := row.Scan(
+		&i.ID,
+		&i.SeriesID,
+		&i.EpisodeID,
+		&i.SeasonNumber,
+		&i.IndexerID,
+		&i.ReleaseGuid,
+		&i.ReleaseTitle,
+		&i.ReleaseSource,
+		&i.ReleaseResolution,
+		&i.ReleaseCodec,
+		&i.ReleaseHdr,
+		&i.Protocol,
+		&i.Size,
+		&i.DownloadClientID,
+		&i.ClientItemID,
+		&i.DownloadStatus,
+		&i.DownloadedBytes,
+		&i.ScoreBreakdown,
+		&i.GrabbedAt,
+		&i.Source,
+		&i.InfoHash,
+		&i.ImportStatus,
+		&i.ImportedAt,
+		&i.ImportError,
+		&i.ContentPath,
+		&i.ImportAttempts,
+		&i.ImportLastAttemptAt,
+	)
+	return i, err
+}
+
 const listActiveGrabs = `-- name: ListActiveGrabs :many
 SELECT id, series_id, episode_id, season_number, indexer_id, release_guid, release_title, release_source, release_resolution, release_codec, release_hdr, protocol, size, download_client_id, client_item_id, download_status, downloaded_bytes, score_breakdown, grabbed_at, source, info_hash, import_status, imported_at, import_error, content_path, import_attempts, import_last_attempt_at FROM grab_history WHERE download_status NOT IN ('completed', 'failed', 'removed', 'stalled') ORDER BY grabbed_at DESC
 `
