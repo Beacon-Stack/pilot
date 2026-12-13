@@ -88,6 +88,13 @@ export interface Episode {
   download_progress?: number; // 0..1 while downloading
   still_path?: string;
   runtime_minutes?: number;
+  /**
+   * Set while the episode is held: its last file was removed through a
+   * removal request, and nothing automatic fetches it again until a
+   * person asks (a search or grab, Grab again or Restore on the Review
+   * page, or Fetch it again).
+   */
+  held_since?: string;
 }
 
 export interface EpisodeFile {
@@ -392,6 +399,11 @@ export interface WantedEpisode {
   air_date?: string;
   has_file: boolean;
   monitored: boolean;
+  /**
+   * Missing list only: set while the episode is held after its file was
+   * removed on request. Search all missing skips it.
+   */
+  held_since?: string;
   /** Cutoff-unmet list only. */
   current_quality?: string;
   cutoff_quality?: string;

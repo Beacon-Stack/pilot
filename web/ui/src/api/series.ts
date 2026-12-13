@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { apiFetch } from "./client";
 import type { Series, Season, Cour, Episode, SeriesListResponse } from "@/types";
 
@@ -220,6 +221,25 @@ export function useEpisode(episodeId: string) {
     queryKey: ["episodes", episodeId],
     queryFn: () => apiFetch<Episode>(`/episodes/${episodeId}`),
     enabled: !!episodeId,
+  });
+}
+
+/**
+ * Ends an episode's hold, set when its last file was removed through a
+ * removal request: Pilot fetches it again as usual.
+ */
+export function useEndEpisodeHold() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (episodeId: string) =>
+      apiFetch<Episode>(`/episodes/${episodeId}/hold`, { method: "DELETE" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["episodes"] });
+      void qc.invalidateQueries({ queryKey: ["series"] });
+      void qc.invalidateQueries({ queryKey: ["wanted"] });
+      toast.success("Pilot will fetch this episode again");
+    },
+    onError: (err) => toast.error((err as Error).message),
   });
 }
 

@@ -35,3 +35,10 @@ describe("missingEpisodeCount", () => {
     expect(missingEpisodeCount([], "2026-12-04")).toBe(0);
   });
 });
+
+describe("missingEpisodeCount and held episodes", () => {
+  it("leaves out an episode held after its file was removed", () => {
+    const held = { ...episode({ air_date: "2020-01-01" }), held_since: "2026-12-01T00:00:00Z" };
+    expect(missingEpisodeCount([held, episode({ air_date: "2020-01-02" })], "2026-12-04")).toBe(1);
+  });
+});

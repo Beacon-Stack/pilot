@@ -98,6 +98,14 @@ function EpisodeRow({
               {episode.current_quality} → cutoff {episode.cutoff_quality}
             </div>
           )}
+          {episode.held_since && (
+            <div
+              style={{ fontSize: 11, color: "var(--color-warning)", marginTop: 2 }}
+              title="Its file was removed on request. Pilot will not fetch it again until you ask; Search here does."
+            >
+              File removed: not fetched until you ask
+            </div>
+          )}
         </span>
       </td>
 

@@ -16,7 +16,7 @@ import { Link, useParams, useLocation } from "react-router-dom";
 import { useState } from "react";
 import { ChevronLeft, Search, Zap, CheckCircle2, Circle, Trash2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
-import { useEpisode, useUpdateEpisodeMonitored, useSeriesDetail } from "@/api/series";
+import { useEpisode, useUpdateEpisodeMonitored, useSeriesDetail, useEndEpisodeHold } from "@/api/series";
 import { useEpisodeFiles, useDeleteEpisodeFile } from "@/api/episode-files";
 import { useSeriesGrabHistory, useReimportGrab, useSeriesHaulHistory } from "@/api/haul";
 import { useGrabRelease, useAutoSearch } from "@/api/releases";
@@ -199,6 +199,8 @@ export default function EpisodeDetail() {
         </div>
       </div>
 
+      {episode.held_since && <HeldNotice episodeId={episode.id} since={episode.held_since} />}
+
       {/* Overview */}
       {episode.overview && (
         <section style={{ marginBottom: 24 }}>
@@ -328,6 +330,39 @@ export default function EpisodeDetail() {
         />
       )}
     </div>
+  );
+}
+
+// HeldNotice says why nothing is being fetched for an episode whose last
+// file was removed through a removal request, and lets the user ask for
+// it again.
+function HeldNotice({ episodeId, since }: { episodeId: string; since: string }) {
+  const endHold = useEndEpisodeHold();
+  const date = new Date(since).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  return (
+    <section
+      role="status"
+      style={{
+        marginBottom: 24, padding: 14, borderRadius: 8,
+        background: "var(--color-bg-elevated)",
+        border: "1px solid var(--color-warning)",
+        display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap",
+      }}
+    >
+      <p style={{ margin: 0, flex: 1, minWidth: 240, fontSize: 13, lineHeight: 1.5, color: "var(--color-text-secondary)" }}>
+        Its file was removed on {date}. Pilot will not fetch it again until
+        you ask: search for it, grab a release, use Grab again or Restore on
+        the Review page, or fetch it again here. It stays monitored.
+      </p>
+      <button
+        type="button"
+        style={actionBtn("secondary")}
+        disabled={endHold.isPending}
+        onClick={() => endHold.mutate(episodeId)}
+      >
+        <RefreshCw size={14} /> Fetch it again
+      </button>
+    </section>
   );
 }
 
