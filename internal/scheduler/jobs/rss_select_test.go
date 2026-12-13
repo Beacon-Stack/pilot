@@ -373,3 +373,24 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+// An episode whose last file was removed through a removal request is
+// held: RSS sync, which runs every 15 minutes, must not grab it again,
+// though it is monitored, has no file and a fitting release turns up.
+// Its neighbour is grabbed as usual.
+func TestRSSSelect_SkipsHeldEpisode(t *testing.T) {
+	f := newRSSFixture()
+	held := "2026-12-13T00:00:00Z"
+	f.episodes[0].HeldSince = &held
+	picks := f.run(
+		rssRelease("Show.S01E01.1080p.WEB-DL.x264-GRP", "g1", 50),
+		rssRelease("Show.S01E02.1080p.WEB-DL.x264-GRP", "g2", 50),
+	)
+	if len(picks) != 1 || picks[0].Episode.ID != "e2" {
+		ids := []string{}
+		for _, p := range picks {
+			ids = append(ids, p.Episode.ID)
+		}
+		t.Fatalf("picks = %v; want only e2, the held e1 skipped", ids)
+	}
+}
