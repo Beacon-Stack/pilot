@@ -177,7 +177,7 @@ func runFileExistenceReconciler(
 			if epErr != nil {
 				continue // episode deleted out from under us — fine
 			}
-			if !ep.HasFile {
+			if !ep.HasFile && ep.HeldSince == nil { // a held episode's file was removed on purpose
 				retryEpisodes[epID] = g.SeriesID
 				logger.Warn("file_reconciler: completed grab has no episode_files row; queuing retry",
 					"grab_id", g.ID,

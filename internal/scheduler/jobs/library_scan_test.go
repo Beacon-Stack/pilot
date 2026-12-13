@@ -68,7 +68,8 @@ func scanFileAt(t *testing.T, rel string, content []byte, wantFiles int, preexis
 		`INSERT INTO libraries (id, name, root_path, default_quality_profile_id, created_at, updated_at) VALUES ('lib', 'TV', '` + root + `', 'qp', '` + now + `', '` + now + `')`,
 		`INSERT INTO series (id, tmdb_id, title, sort_title, year, library_id, quality_profile_id, path, added_at, updated_at) VALUES ('s', 1, 'Real Title', 'real title', 2020, 'lib', 'qp', '` + folder + `', '` + now + `', '` + now + `')`,
 		`INSERT INTO seasons (id, series_id, season_number) VALUES ('s1', 's', 1)`,
-		`INSERT INTO episodes (id, series_id, season_id, season_number, episode_number, title) VALUES ('e1', 's', 's1', 1, 1, 'Pilot')`,
+		// Held after its file was removed: a file found for it ends that.
+		`INSERT INTO episodes (id, series_id, season_id, season_number, episode_number, title, held_since) VALUES ('e1', 's', 's1', 1, 1, 'Pilot', '` + now + `')`,
 	} {
 		if _, err := d.SQL.Exec(q); err != nil {
 			t.Fatal(err)
@@ -96,5 +97,9 @@ func scanFileAt(t *testing.T, rel string, content []byte, wantFiles int, preexis
 	}
 	if len(files) != wantFiles || (wantFiles == 1 && files[0].Path != file) {
 		t.Fatalf("episode files = %+v, want %d (%s)", files, wantFiles, file)
+	}
+	ep, _ := q.GetEpisode(context.Background(), "e1")
+	if held := ep.HeldSince != nil; held != (wantFiles == 0) {
+		t.Errorf("episode held = %v after the scan found %d files; a file found ends the hold, nothing else does", held, wantFiles)
 	}
 }

@@ -61,17 +61,19 @@ type Episode struct {
 	HasFile        bool    `json:"hasFile"`
 	StillPath      string  `json:"stillPath"`
 	RuntimeMinutes int64   `json:"runtimeMinutes"`
+	HeldSince      *string `json:"heldSince"`
 }
 
 type EpisodeFile struct {
-	ID          string `json:"id"`
-	EpisodeID   string `json:"episodeId"`
-	SeriesID    string `json:"seriesId"`
-	Path        string `json:"path"`
-	SizeBytes   int64  `json:"sizeBytes"`
-	QualityJson string `json:"qualityJson"`
-	ImportedAt  string `json:"importedAt"`
-	IndexedAt   string `json:"indexedAt"`
+	ID          string  `json:"id"`
+	EpisodeID   string  `json:"episodeId"`
+	SeriesID    string  `json:"seriesId"`
+	Path        string  `json:"path"`
+	SizeBytes   int64   `json:"sizeBytes"`
+	QualityJson string  `json:"qualityJson"`
+	ImportedAt  string  `json:"importedAt"`
+	IndexedAt   string  `json:"indexedAt"`
+	GrabID      *string `json:"grabId"`
 }
 
 type GrabHistory struct {
@@ -254,6 +256,57 @@ type RemotePathMapping struct {
 	LocalPath        string  `json:"localPath"`
 	CreatedAt        string  `json:"createdAt"`
 	UpdatedAt        string  `json:"updatedAt"`
+}
+
+type RemovalRequest struct {
+	ID            string  `json:"id"`
+	Path          string  `json:"path"`
+	SizeBytes     int64   `json:"sizeBytes"`
+	ModifiedAtNs  int64   `json:"modifiedAtNs"`
+	Reason        string  `json:"reason"`
+	Note          string  `json:"note"`
+	KeepPath      string  `json:"keepPath"`
+	AlsoPaths     string  `json:"alsoPaths"`
+	RequestedBy   string  `json:"requestedBy"`
+	Status        string  `json:"status"`
+	LastError     string  `json:"lastError"`
+	CheckingSince *string `json:"checkingSince"`
+	CreatedAt     string  `json:"createdAt"`
+	ResolvedAt    *string `json:"resolvedAt"`
+}
+
+type RemovedFile struct {
+	ID                string  `json:"id"`
+	RemovalRequestID  string  `json:"removalRequestId"`
+	Path              string  `json:"path"`
+	AlsoPaths         string  `json:"alsoPaths"`
+	SizeBytes         int64   `json:"sizeBytes"`
+	SeriesID          *string `json:"seriesId"`
+	EpisodeID         *string `json:"episodeId"`
+	SeriesTitle       string  `json:"seriesTitle"`
+	SeasonNumber      int64   `json:"seasonNumber"`
+	EpisodeNumber     int64   `json:"episodeNumber"`
+	EpisodeTitle      string  `json:"episodeTitle"`
+	QualityJson       string  `json:"qualityJson"`
+	ImportedAt        string  `json:"importedAt"`
+	BinPath           string  `json:"binPath"`
+	RemovedAt         string  `json:"removedAt"`
+	RequestedBy       string  `json:"requestedBy"`
+	Reason            string  `json:"reason"`
+	Note              string  `json:"note"`
+	ReleaseLink       string  `json:"releaseLink"`
+	GrabID            *string `json:"grabId"`
+	ReleaseTitle      string  `json:"releaseTitle"`
+	ReleaseGuid       string  `json:"releaseGuid"`
+	IndexerID         *string `json:"indexerId"`
+	Protocol          string  `json:"protocol"`
+	ReleaseSize       int64   `json:"releaseSize"`
+	ReleaseSeasonPack bool    `json:"releaseSeasonPack"`
+	ClientItemID      string  `json:"clientItemId"`
+	Warning           string  `json:"warning"`
+	RestoringSince    *string `json:"restoringSince"`
+	RestoredAt        *string `json:"restoredAt"`
+	LastError         string  `json:"lastError"`
 }
 
 type Season struct {

@@ -42,6 +42,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/recyclebin"
 	"github.com/beacon-stack/pilot/internal/core/releaseprofile"
 	"github.com/beacon-stack/pilot/internal/core/remotepath"
+	"github.com/beacon-stack/pilot/internal/core/removal"
 	"github.com/beacon-stack/pilot/internal/core/seriesbulk"
 	"github.com/beacon-stack/pilot/internal/core/show"
 	"github.com/beacon-stack/pilot/internal/core/stats"
@@ -100,6 +101,7 @@ type RouterConfig struct {
 	RemotePathService      *remotepath.Service
 	BackupService          *backup.Service
 	RecycleBinService      *recyclebin.Service
+	RemovalService         *removal.Service // files other apps marked for removal; nil: no such routes
 	SeriesBulkService      *seriesbulk.Service
 	UnmappedService        *unmapped.Service
 	PulseSyncHandler       http.HandlerFunc
@@ -267,6 +269,13 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	}
 	if cfg.RecycleBinService != nil {
 		v1.RegisterRecycleBinRoutes(humaAPI, cfg.RecycleBinService)
+	}
+	if cfg.RemovalService != nil {
+		v1.RegisterRemovalRequestRoutes(humaAPI, cfg.RemovalService)
+		if cfg.ShowService != nil && cfg.IndexerService != nil {
+			v1.RegisterRemovedFileGrabRoute(humaAPI, cfg.RemovalService, cfg.ShowService, cfg.IndexerService,
+				cfg.DownloaderService, cfg.BlocklistService, cfg.QualityService)
+		}
 	}
 	if cfg.UnmappedService != nil {
 		var scan func()

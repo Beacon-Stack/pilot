@@ -83,10 +83,28 @@ WHERE e.air_date >= ? AND e.air_date <= ?
 ORDER BY e.air_date ASC, s.title ASC, e.episode_number ASC;
 
 -- name: ListMissingEpisodesWithSeries :many
-SELECT e.id, e.series_id, e.season_id, e.season_number, e.episode_number, e.absolute_number, e.air_date, e.title, e.overview, e.monitored, e.has_file, e.still_path, e.runtime_minutes, s.title as series_title
+SELECT e.id, e.series_id, e.season_id, e.season_number, e.episode_number, e.absolute_number, e.air_date, e.title, e.overview, e.monitored, e.has_file, e.still_path, e.runtime_minutes, s.title as series_title, e.held_since
 FROM episodes e
 JOIN series s ON s.id = e.series_id
 WHERE s.monitored = 1 AND e.monitored = 1 AND e.has_file = 0
   AND e.air_date IS NOT NULL AND e.air_date <= strftime('%Y-%m-%d', 'now')
 ORDER BY e.air_date DESC
 LIMIT ? OFFSET ?;
+
+-- name: HoldEpisode :exec
+UPDATE episodes SET held_since = ? WHERE id = ?;
+
+-- name: EndEpisodeHold :exec
+UPDATE episodes SET held_since = NULL WHERE id = ?;
+
+-- name: EndEpisodeHoldReturning :one
+UPDATE episodes SET held_since = NULL WHERE id = ? RETURNING *;
+
+-- name: EndSeasonHolds :exec
+UPDATE episodes SET held_since = NULL WHERE series_id = ? AND season_number = ?;
+
+-- name: GetEpisodeByNumber :one
+SELECT * FROM episodes WHERE series_id = ? AND season_number = ? AND episode_number = ?;
+
+-- name: CountHeldEpisodesInSeason :one
+SELECT COUNT(*) FROM episodes WHERE series_id = ? AND season_number = ? AND held_since IS NOT NULL;

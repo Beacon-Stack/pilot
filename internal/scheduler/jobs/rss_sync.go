@@ -441,6 +441,9 @@ func selectRSSGrabs(ctx context.Context, releases []indexer.SearchResult, env rs
 		if !found || !ep.Monitored {
 			continue
 		}
+		if ep.HeldSince != nil {
+			continue // its file was removed on request; fetched again only when a person asks
+		}
 		// Per-episode guards. See the cohort comment in runRSSSync.
 		if env.active[ep.ID] || env.recentlyCompleted[ep.ID] {
 			continue

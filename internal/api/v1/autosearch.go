@@ -63,6 +63,58 @@ type autoSearchParams struct {
 	// Packs narrows the releases considered by whether they are season
 	// packs. The zero value considers both.
 	Packs packMode
+	// Asked is set when a person asked for this search (the episode's or
+	// season's Search button, Grab again on a removed file). It ends the
+	// holds of the episodes it covers; any other search skips them.
+	Asked bool
+}
+
+// heldReason is why an automatic search skipped a held episode.
+const heldReason = "its file was removed, and Pilot will not fetch it again until you ask"
+
+// checkHolds applies episode holds to a search. A search a person asked
+// for ends the holds of the episodes it covers: the episode, or for a
+// season search the whole season. Any other search is skipped when it
+// covers a held episode, a season search when any episode of the season
+// is held (a season pack would fetch it again). It returns a body to
+// answer with when the search is skipped.
+func checkHolds(ctx context.Context, showSvc *show.Service, p autoSearchParams) (*autoSearchResultBody, error) {
+	episodeID := p.EpisodeID
+	if episodeID == "" && p.Episode > 0 {
+		if ep, err := showSvc.EpisodeByNumber(ctx, p.SeriesID, p.Season, p.Episode); err == nil {
+			episodeID = ep.ID
+		}
+	}
+	if p.Asked {
+		if episodeID != "" {
+			if _, err := showSvc.EndHold(ctx, episodeID); err != nil && !errors.Is(err, show.ErrNotFound) {
+				return nil, err
+			}
+			return nil, nil
+		}
+		if p.Episode == 0 {
+			return nil, showSvc.EndSeasonHolds(ctx, p.SeriesID, p.Season)
+		}
+		return nil, nil
+	}
+	if episodeID != "" {
+		ep, err := showSvc.GetEpisode(ctx, episodeID)
+		if err == nil && ep.HeldSince != nil {
+			return &autoSearchResultBody{Result: "skipped", Reason: heldReason}, nil
+		}
+		return nil, nil
+	}
+	if p.Episode == 0 {
+		n, err := showSvc.HeldInSeason(ctx, p.SeriesID, p.Season)
+		if err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			return &autoSearchResultBody{Result: "skipped", Reason: fmt.Sprintf(
+				"%d episode(s) of season %d had their file removed, and a season pack would fetch them again; Pilot will not until you ask", n, p.Season)}, nil
+		}
+	}
+	return nil, nil
 }
 
 // packMode says whether a search may pick a season pack.
@@ -117,7 +169,7 @@ func pickBestViable(viable []indexer.SearchResult) indexer.SearchResult {
 // autoSearchResultBody is shared between the public auto-search
 // handler and the research handler.
 type autoSearchResultBody struct {
-	Result       string `json:"result"` // "grabbed", "no_match"
+	Result       string `json:"result"` // "grabbed", "no_match", "skipped" (a held episode)
 	ReleaseTitle string `json:"release_title,omitempty"`
 	Reason       string `json:"reason,omitempty"`
 }
@@ -136,6 +188,12 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 	source := p.Source
 	if source == "" {
 		source = "auto_search"
+	}
+
+	if skip, err := checkHolds(ctx, showSvc, p); err != nil {
+		return nil, huma.NewError(http.StatusInternalServerError, "failed to check the episode's hold", err)
+	} else if skip != nil {
+		return skip, nil
 	}
 
 	series, err := showSvc.Get(ctx, p.SeriesID)

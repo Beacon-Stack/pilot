@@ -4,9 +4,10 @@ import { useSearchMissing, useUpdateSeasonMonitored } from "@/api/series";
 import type { Episode } from "@/types";
 
 // missingEpisodeCount is how many of the episodes have aired by today
-// (a YYYY-MM-DD date) and have no file.
+// (a YYYY-MM-DD date), have no file and are not held. A held episode's
+// file was removed on request; Search missing leaves it alone.
 export function missingEpisodeCount(episodes: Episode[], today: string): number {
-  return episodes.filter((ep) => !ep.has_file && !!ep.air_date && ep.air_date <= today).length;
+  return episodes.filter((ep) => !ep.has_file && !ep.held_since && !!ep.air_date && ep.air_date <= today).length;
 }
 
 function localDate(now: Date): string {

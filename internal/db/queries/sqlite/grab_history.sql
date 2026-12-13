@@ -113,3 +113,16 @@ WHERE import_status = 'failed'
   AND import_attempts < sqlc.arg('max_attempts')
 ORDER BY import_last_attempt_at ASC
 LIMIT sqlc.arg('limit');
+
+-- name: GetLastCompletedGrabForEpisodeBefore :one
+-- The grab an episode file most likely came from when its import did not
+-- record one: the episode's last completed grab, or a season pack of its
+-- season, grabbed no later than the file was imported.
+SELECT * FROM grab_history
+WHERE series_id = sqlc.arg(series_id)
+  AND download_status = 'completed'
+  AND grabbed_at <= sqlc.arg(before)
+  AND (episode_id = sqlc.arg(episode_id)
+       OR ((episode_id IS NULL OR episode_id = '') AND season_number = sqlc.arg(season_number)))
+ORDER BY grabbed_at DESC
+LIMIT 1;

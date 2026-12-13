@@ -35,14 +35,21 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/backup"
 	"github.com/beacon-stack/pilot/internal/core/health"
 	"github.com/beacon-stack/pilot/internal/core/importer"
+	"github.com/beacon-stack/pilot/internal/core/indexer"
+	"github.com/beacon-stack/pilot/internal/core/library"
 	"github.com/beacon-stack/pilot/internal/core/mediamanagement"
 	"github.com/beacon-stack/pilot/internal/core/recyclebin"
 	"github.com/beacon-stack/pilot/internal/core/releaseprofile"
 	"github.com/beacon-stack/pilot/internal/core/remotepath"
+	"github.com/beacon-stack/pilot/internal/core/removal"
 	"github.com/beacon-stack/pilot/internal/core/seriesbulk"
+	"github.com/beacon-stack/pilot/internal/core/show"
 	"github.com/beacon-stack/pilot/internal/core/unmapped"
 	pilotdb "github.com/beacon-stack/pilot/internal/db"
 	dbgen "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/events"
+	"github.com/beacon-stack/pilot/internal/ratelimit"
+	"github.com/beacon-stack/pilot/internal/registry"
 )
 
 const routerTestKey = "f00dfacef00dfacef00dfacef00dfacef00dfacef00dfacef00dfacef00dface"
@@ -88,13 +95,36 @@ func newTestEnvWith(t *testing.T, apiKey string, settings auth.Settings) *testEn
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1) // as pilotdb.Open does: writes in the background must not meet SQLITE_BUSY
 	if err := pilotdb.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	var pulseCalls atomic.Int32
+	q := dbgen.New(db)
+	recycle := recyclebin.New(mediamanagement.NewService(q), logger)
+	showSvc := show.NewService(q, nil, nil, nil, logger)
+	showSvc.SetRecycler(recycle)
+	libs := library.NewService(q, nil)
 	h := NewRouter(RouterConfig{
+		ShowService:    showSvc,
+		LibraryService: libs,
+		IndexerService: indexer.NewService(q, registry.Default, events.New(logger), ratelimit.New(), logger),
+		RemovalService: removal.NewService(removal.Config{
+			Queries: q,
+			Roots: func(ctx context.Context) ([]string, error) {
+				all, err := libs.List(ctx)
+				roots := make([]string, 0, len(all))
+				for _, l := range all {
+					roots = append(roots, l.RootPath)
+				}
+				return roots, err
+			},
+			Bin:    recycle,
+			Files:  showSvc,
+			Logger: logger,
+		}),
 		Auth:                   config.Secret(apiKey),
 		Gate:                   auth.New(auth.Options{App: "Pilot", APIKey: apiKey, Store: auth.FileStore{Path: filepath.Join(dir, "auth.json")}}, settings),
 		ConfigFile:             filepath.Join(dir, "config.yaml"),
@@ -185,6 +215,16 @@ var protectedEndpoints = []struct{ method, path string }{
 	{"GET", "/api/v1/remote-path-mappings"},
 	{"GET", "/api/v1/system/backups"},
 	{"POST", "/api/v1/recycle-bin/empty"},
+	{"POST", "/api/v1/removal-requests"},
+	{"GET", "/api/v1/removal-requests"},
+	{"GET", "/api/v1/removal-requests/x"},
+	{"POST", "/api/v1/removal-requests/x/remove"},
+	{"POST", "/api/v1/removal-requests/x/dismiss"},
+	{"GET", "/api/v1/removed-files"},
+	{"GET", "/api/v1/removed-files/x"},
+	{"POST", "/api/v1/removed-files/x/restore"},
+	{"POST", "/api/v1/removed-files/x/grab"},
+	{"DELETE", "/api/v1/episodes/x/hold"},
 	{"PUT", "/api/v1/series/bulk"},
 	{"POST", "/api/v1/series/bulk/delete"},
 	{"POST", "/api/v1/manual-import/scan"},

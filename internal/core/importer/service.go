@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/beacon-stack/pilot/internal/core/blocklist"
+	"github.com/beacon-stack/pilot/internal/core/dbutil"
 	"github.com/beacon-stack/pilot/internal/core/mediacheck"
 	"github.com/beacon-stack/pilot/internal/core/mediamanagement"
 	"github.com/beacon-stack/pilot/internal/core/recyclebin"
@@ -472,7 +473,7 @@ func (s *Service) importSingleFile(
 			return fmt.Errorf("stat source file %q: %w", srcPath, statErr)
 		}
 
-		if err := s.AttachFile(ctx, ep.ID, grab.SeriesID, srcPath, info2.Size(), quality); err != nil {
+		if err := s.attachFile(ctx, ep.ID, grab.SeriesID, srcPath, info2.Size(), quality, grab.ID); err != nil {
 			return fmt.Errorf("attaching file for S%02dE%02d: %w", info.Season, epNum, err)
 		}
 	}
@@ -480,8 +481,15 @@ func (s *Service) importSingleFile(
 }
 
 // AttachFile transfers srcPath into the library, applying rename if configured.
-// Creates the episode_files record and marks the episode as having a file.
+// Creates the episode_files record, marks the episode as having a file
+// and ends its hold, if it was held after a removal.
 func (s *Service) AttachFile(ctx context.Context, episodeID, seriesID, filePath string, sizeBytes int64, quality plugin.Quality) error {
+	return s.attachFile(ctx, episodeID, seriesID, filePath, sizeBytes, quality, "")
+}
+
+// attachFile is AttachFile for a file downloaded by grab grabID ("" when
+// not known), which is recorded on the file.
+func (s *Service) attachFile(ctx context.Context, episodeID, seriesID, filePath string, sizeBytes int64, quality plugin.Quality, grabID string) error {
 	// A file with no data (an incomplete, preallocated download) would mark
 	// the episode as having a file, and it would never be downloaded again.
 	if err := mediacheck.Check(filePath); err != nil {
@@ -641,6 +649,7 @@ func (s *Service) AttachFile(ctx context.Context, episodeID, seriesID, filePath 
 			QualityJson: string(qualityJSON),
 			ImportedAt:  now,
 			IndexedAt:   now,
+			GrabID:      dbutil.NullableString(grabID),
 		}); err != nil {
 			return fmt.Errorf("creating episode_file record: %w", err)
 		}
@@ -667,6 +676,11 @@ func (s *Service) AttachFile(ctx context.Context, episodeID, seriesID, filePath 
 		RuntimeMinutes: ep.RuntimeMinutes,
 	}); err != nil {
 		return fmt.Errorf("marking episode %q as has_file: %w", episodeID, err)
+	}
+	// A file for it is here: an episode held after its file was removed
+	// is fetched as usual again.
+	if err := s.q.EndEpisodeHold(ctx, episodeID); err != nil {
+		return fmt.Errorf("ending hold on episode %q: %w", episodeID, err)
 	}
 
 	s.logger.Info("episode file attached",

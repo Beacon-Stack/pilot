@@ -76,6 +76,9 @@ type episodeBody struct {
 	DownloadProgress float64 `json:"download_progress,omitempty" doc:"0..1 while availability is downloading"`
 	StillPath        string  `json:"still_path,omitempty"       doc:"TMDB still image path"`
 	RuntimeMinutes   int     `json:"runtime_minutes,omitempty"  doc:"Episode runtime in minutes"`
+	// HeldSince is set while the episode is held after its last file was
+	// removed through a removal request.
+	HeldSince *time.Time `json:"held_since,omitempty" doc:"Set while the episode is held: its last file was removed through a removal request, and nothing automatic (RSS, searches for missing episodes, search on add or monitor, stalled-download replacement) fetches it again until a person searches for it, grabs a release for it, restores or grabs the removed file again, or ends the hold (DELETE /api/v1/episodes/{id}/hold). A file imported for it ends the hold too"`
 }
 
 type lookupResultBody struct {
@@ -330,6 +333,7 @@ func episodeToBody(e show.Episode) *episodeBody {
 		HasFile:        e.HasFile,
 		StillPath:      e.StillPath,
 		RuntimeMinutes: e.RuntimeMinutes,
+		HeldSince:      e.HeldSince,
 	}
 }
 
@@ -685,6 +689,29 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 				return nil, huma.Error404NotFound("episode not found")
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to get episode", err)
+		}
+		b := episodeToBody(ep)
+		if sr, err := showSvc.Get(ctx, ep.SeriesID); err == nil {
+			setEpisodeAvailability(ctx, avail, sr, []show.Episode{ep}, []*episodeBody{b})
+		}
+		return &episodeOutput{Body: b}, nil
+	})
+
+	// DELETE /api/v1/episodes/{id}/hold
+	huma.Register(api, huma.Operation{
+		OperationID: "end-episode-hold",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/episodes/{id}/hold",
+		Summary:     "Fetch an episode again after its file was removed",
+		Description: "Ends the episode's hold: Pilot fetches it again as usual (RSS, searches for missing episodes). Monitoring is not changed. Fine for an episode that is not held.",
+		Tags:        []string{"Episodes"},
+	}, func(ctx context.Context, input *getEpisodeInput) (*episodeOutput, error) {
+		ep, err := showSvc.EndHold(ctx, input.ID)
+		if err != nil {
+			if errors.Is(err, show.ErrNotFound) {
+				return nil, huma.Error404NotFound("episode not found")
+			}
+			return nil, huma.NewError(http.StatusInternalServerError, "failed to end the episode's hold", err)
 		}
 		b := episodeToBody(ep)
 		if sr, err := showSvc.Get(ctx, ep.SeriesID); err == nil {

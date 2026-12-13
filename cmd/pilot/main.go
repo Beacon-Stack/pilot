@@ -74,6 +74,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/recyclebin"
 	"github.com/beacon-stack/pilot/internal/core/releaseprofile"
 	"github.com/beacon-stack/pilot/internal/core/remotepath"
+	"github.com/beacon-stack/pilot/internal/core/removal"
 	"github.com/beacon-stack/pilot/internal/core/seriesbulk"
 	"github.com/beacon-stack/pilot/internal/core/show"
 	"github.com/beacon-stack/pilot/internal/core/stallwatcher"
@@ -335,6 +336,28 @@ func run() error {
 	mediaManagementSvc := mediamanagement.NewService(queries)
 	recycleSvc := recyclebin.New(mediaManagementSvc, logger)
 	showSvc.SetRecycler(recycleSvc)
+	// Files other apps (Atlas) mark for removal. A person decides; an
+	// approved file goes to the recycle bin, never deleted outright.
+	removalSvc := removal.NewService(removal.Config{
+		Queries: queries,
+		Roots: func(ctx context.Context) ([]string, error) {
+			libs, err := librarySvc.List(ctx)
+			if err != nil {
+				return nil, err
+			}
+			roots := make([]string, 0, len(libs))
+			for _, l := range libs {
+				roots = append(roots, l.RootPath)
+			}
+			return roots, nil
+		},
+		Bin:    recycleSvc,
+		Files:  showSvc,
+		Logger: logger,
+	})
+	if err := removalSvc.ClearInterrupted(context.Background()); err != nil {
+		logger.Warn("could not clear removals interrupted by the last stop", "error", err)
+	}
 	qualityDefSvc := quality.NewDefinitionService(queries)
 	queueSvc := queue.NewService(queries, downloaderSvc, bus, logger)
 	queueSvc.SetSeedRecorder(indexerSvc)
@@ -487,6 +510,7 @@ func run() error {
 		HealthService:          healthSvc,
 		BackupService:          backupSvc,
 		RecycleBinService:      recycleSvc,
+		RemovalService:         removalSvc,
 		SeriesBulkService:      seriesbulk.New(database.SQL, recycleSvc, bus, logger),
 		UnmappedService:        unmappedSvc,
 		PulseSyncHandler:       pulseSyncHandler(pulseIntegration, indexerSvc, downloaderSvc),

@@ -167,7 +167,7 @@ func stillWanted(ctx context.Context, q db.Querier, p autoSearchParams) bool {
 	wholeSeason := p.EpisodeID == ""
 	if !wholeSeason {
 		ep, err := q.GetEpisode(ctx, p.EpisodeID)
-		if err != nil || !ep.Monitored || ep.HasFile {
+		if err != nil || !ep.Monitored || ep.HasFile || ep.HeldSince != nil {
 			return false
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/quality"
 	"github.com/beacon-stack/pilot/internal/core/show"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/parser"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 )
 
@@ -335,87 +337,12 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, showSvc *s
 		Tags:          []string{"Releases"},
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, input *grabInput) (*grabOutput, error) {
-		series, err := showSvc.Get(ctx, input.SeriesID)
+		row, err := grabRelease(ctx, grabDeps{
+			ShowSvc: showSvc, IndexerSvc: indexerSvc, DownloaderSvc: downloaderSvc, BlocklistSvc: blocklistSvc,
+		}, input.SeriesID, input.Body)
 		if err != nil {
-			if errors.Is(err, show.ErrNotFound) {
-				return nil, huma.Error404NotFound("series not found")
-			}
-			return nil, huma.NewError(http.StatusInternalServerError, "failed to get series", err)
+			return nil, err
 		}
-
-		release := plugin.Release{
-			GUID:         input.Body.GUID,
-			Title:        input.Body.Title,
-			Protocol:     plugin.Protocol(input.Body.Protocol),
-			DownloadURL:  input.Body.DownloadURL,
-			Size:         input.Body.Size,
-			Quality:      input.Body.Quality,
-			MediaType:    "tv",
-			MediaTitle:   series.Title,
-			MediaYear:    series.Year,
-			SeasonNumber: input.Body.SeasonNumber,
-			// Forward arr-side identity to history-aware download
-			// clients (Haul) so the next "have I downloaded this?"
-			// lookup can match by Pilot's own UUIDs.
-			TMDBID:    int(series.TMDBID),
-			SeriesID:  input.SeriesID,
-			EpisodeID: input.Body.EpisodeID,
-		}
-
-		// Override flow: if the user clicked "grab anyway" on a grayed
-		// (filtered) row, remove the release from the blocklist first so
-		// the normal grab flow proceeds without being immediately re-filtered
-		// on the next search.
-		if input.Body.Override && blocklistSvc != nil {
-			if err := blocklistSvc.RemoveByGUID(ctx, input.Body.GUID); err != nil {
-				// Not fatal — just log. The grab may proceed.
-				_ = err
-			}
-		}
-
-		// Record the grab in history first with status "queued". Source is
-		// "interactive" so the stall watcher will NOT auto-re-search on
-		// failure — the user picked this release deliberately, they own
-		// the decision if it turns out to be dead.
-		row, err := indexerSvc.CreateGrab(ctx, indexer.GrabRequest{
-			SeriesID:       input.SeriesID,
-			EpisodeID:      input.Body.EpisodeID,
-			SeasonNumber:   input.Body.SeasonNumber,
-			Release:        release,
-			IndexerID:      input.Body.IndexerID,
-			Source:         "interactive",
-			UncheckedSeeds: input.Body.UncheckedSeeds,
-		})
-		if err != nil {
-			return nil, huma.NewError(http.StatusInternalServerError, "failed to record grab", err)
-		}
-
-		// Submit to a download client and update the grab record with client IDs.
-		if downloaderSvc != nil {
-			clientID, itemID, addErr := downloaderSvc.Add(ctx, release, nil)
-			if addErr != nil {
-				// Mark the grab as failed so the search-time guardrail
-				// doesn't keep surfacing "already grabbed" on a release
-				// that never actually made it to the download client.
-				_ = indexerSvc.UpdateGrabStatus(ctx, row.ID, "failed")
-				return nil, huma.NewError(http.StatusBadGateway, "failed to send to download client: "+addErr.Error())
-			}
-			_ = indexerSvc.UpdateGrabDownloadClient(ctx, db.UpdateGrabDownloadClientParams{
-				ID:               row.ID,
-				DownloadClientID: dbutil.NullableString(clientID),
-				ClientItemID:     dbutil.NullableString(itemID),
-			})
-			// For torrent clients (Haul), itemID is the info_hash.
-			// Record it on the grab so the stall watcher can correlate
-			// Haul's reports back to this grab.
-			if itemID != "" && release.Protocol == plugin.ProtocolTorrent {
-				_ = indexerSvc.UpdateGrabInfoHash(ctx, row.ID, itemID)
-				row.InfoHash = &itemID
-			}
-			row.DownloadClientID = dbutil.NullableString(clientID)
-			row.ClientItemID = dbutil.NullableString(itemID)
-		}
-
 		return &grabOutput{Body: grabToBody(row)}, nil
 	})
 
@@ -453,6 +380,8 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, showSvc *s
 			Episode:   input.Body.Episode,
 			EpisodeID: input.Body.EpisodeID,
 			Source:    "auto_search",
+			// A person pressed Search: that ends the holds it covers.
+			Asked: true,
 		})
 		if err != nil {
 			return nil, err
@@ -461,6 +390,140 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, showSvc *s
 	})
 
 	registerResearchEndpoint(api, indexerSvc, showSvc, downloaderSvc, blocklistSvc, qualitySvc)
+}
+
+// endGrabbedHolds ends the holds of the episodes a release a person
+// grabbed covers: the episode it was grabbed for, else the episodes its
+// title names, or the whole season for a season pack.
+func endGrabbedHolds(ctx context.Context, showSvc *show.Service, seriesID string, body grabReleaseBody) {
+	end := func(id string) {
+		if _, err := showSvc.EndHold(ctx, id); err != nil && !errors.Is(err, show.ErrNotFound) {
+			slog.Warn("grab: could not end the episode's hold", "episode_id", id, "error", err)
+		}
+	}
+	if body.EpisodeID != "" {
+		end(body.EpisodeID)
+		return
+	}
+	info := parser.Parse(body.Title).EpisodeInfo
+	season := body.SeasonNumber
+	if season == 0 {
+		season = info.Season
+	}
+	if info.IsSeasonPack || len(info.Episodes) == 0 {
+		if season > 0 {
+			if err := showSvc.EndSeasonHolds(ctx, seriesID, season); err != nil {
+				slog.Warn("grab: could not end the season's holds", "season", season, "error", err)
+			}
+		}
+		return
+	}
+	for _, n := range info.Episodes {
+		if ep, err := showSvc.EpisodeByNumber(ctx, seriesID, season, n); err == nil {
+			end(ep.ID)
+		}
+	}
+}
+
+// grabDeps is what grabbing a chosen release needs.
+type grabDeps struct {
+	ShowSvc       *show.Service
+	IndexerSvc    *indexer.Service
+	DownloaderSvc *downloader.Service
+	BlocklistSvc  *blocklist.Service
+}
+
+// grabRelease sends a release a person chose to a download client and
+// records the grab. It is the one path for that: from a search, or again
+// after the file was removed. The grab ends the holds of the episodes it
+// covers: its episode, or for a season pack the whole season. Errors are
+// huma errors, ready to return.
+func grabRelease(ctx context.Context, d grabDeps, seriesID string, body grabReleaseBody) (db.GrabHistory, error) {
+	showSvc, indexerSvc, downloaderSvc, blocklistSvc := d.ShowSvc, d.IndexerSvc, d.DownloaderSvc, d.BlocklistSvc
+	series, err := showSvc.Get(ctx, seriesID)
+	if err != nil {
+		if errors.Is(err, show.ErrNotFound) {
+			return db.GrabHistory{}, huma.Error404NotFound("series not found")
+		}
+		return db.GrabHistory{}, huma.NewError(http.StatusInternalServerError, "failed to get series", err)
+	}
+
+	release := plugin.Release{
+		GUID:         body.GUID,
+		Title:        body.Title,
+		Protocol:     plugin.Protocol(body.Protocol),
+		DownloadURL:  body.DownloadURL,
+		Size:         body.Size,
+		Quality:      body.Quality,
+		MediaType:    "tv",
+		MediaTitle:   series.Title,
+		MediaYear:    series.Year,
+		SeasonNumber: body.SeasonNumber,
+		// Forward arr-side identity to history-aware download
+		// clients (Haul) so the next "have I downloaded this?"
+		// lookup can match by Pilot's own UUIDs.
+		TMDBID:    int(series.TMDBID),
+		SeriesID:  seriesID,
+		EpisodeID: body.EpisodeID,
+	}
+
+	// Override flow: if the user clicked "grab anyway" on a grayed
+	// (filtered) row, remove the release from the blocklist first so
+	// the normal grab flow proceeds without being immediately re-filtered
+	// on the next search.
+	if body.Override && blocklistSvc != nil {
+		if err := blocklistSvc.RemoveByGUID(ctx, body.GUID); err != nil {
+			// Not fatal — just log. The grab may proceed.
+			_ = err
+		}
+	}
+
+	// Record the grab in history first with status "queued". Source is
+	// "interactive" so the stall watcher will NOT auto-re-search on
+	// failure — the user picked this release deliberately, they own
+	// the decision if it turns out to be dead.
+	row, err := indexerSvc.CreateGrab(ctx, indexer.GrabRequest{
+		SeriesID:       seriesID,
+		EpisodeID:      body.EpisodeID,
+		SeasonNumber:   body.SeasonNumber,
+		Release:        release,
+		IndexerID:      body.IndexerID,
+		Source:         "interactive",
+		UncheckedSeeds: body.UncheckedSeeds,
+	})
+	if err != nil {
+		return db.GrabHistory{}, huma.NewError(http.StatusInternalServerError, "failed to record grab", err)
+	}
+
+	// Submit to a download client and update the grab record with client IDs.
+	if downloaderSvc != nil {
+		clientID, itemID, addErr := downloaderSvc.Add(ctx, release, nil)
+		if addErr != nil {
+			// Mark the grab as failed so the search-time guardrail
+			// doesn't keep surfacing "already grabbed" on a release
+			// that never actually made it to the download client.
+			_ = indexerSvc.UpdateGrabStatus(ctx, row.ID, "failed")
+			return db.GrabHistory{}, huma.NewError(http.StatusBadGateway, "failed to send to download client: "+addErr.Error())
+		}
+		_ = indexerSvc.UpdateGrabDownloadClient(ctx, db.UpdateGrabDownloadClientParams{
+			ID:               row.ID,
+			DownloadClientID: dbutil.NullableString(clientID),
+			ClientItemID:     dbutil.NullableString(itemID),
+		})
+		// For torrent clients (Haul), itemID is the info_hash.
+		// Record it on the grab so the stall watcher can correlate
+		// Haul's reports back to this grab.
+		if itemID != "" && release.Protocol == plugin.ProtocolTorrent {
+			_ = indexerSvc.UpdateGrabInfoHash(ctx, row.ID, itemID)
+			row.InfoHash = &itemID
+		}
+		row.DownloadClientID = dbutil.NullableString(clientID)
+		row.ClientItemID = dbutil.NullableString(itemID)
+	}
+
+	// A person picked this release: holds on what it covers end.
+	endGrabbedHolds(ctx, showSvc, seriesID, body)
+	return row, nil
 }
 
 func grabToBody(row db.GrabHistory) *grabHistoryBody {

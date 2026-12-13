@@ -237,6 +237,7 @@ func TestStillWanted_Episode(t *testing.T) {
 		{"episode deleted", &wantedQuerier{series: monitored}, false},
 		{"episode unmonitored", &wantedQuerier{episode: db.Episode{ID: "e1"}, series: monitored}, false},
 		{"file arrived", &wantedQuerier{episode: db.Episode{ID: "e1", Monitored: true, HasFile: true}, series: monitored}, false},
+		{"held after its file was removed", &wantedQuerier{episode: db.Episode{ID: "e1", Monitored: true, HeldSince: str("2026-12-13T00:00:00Z")}, series: monitored}, false},
 		{"series unmonitored", &wantedQuerier{episode: wantedEp, series: db.Series{ID: "series-1"}}, false},
 		{"already downloading", &wantedQuerier{episode: wantedEp, series: monitored,
 			grabs: []db.GrabHistory{{SeriesID: "series-1", EpisodeID: str("e1")}}}, false},
@@ -458,5 +459,28 @@ func TestFilterPacks(t *testing.T) {
 	}
 	if got := titles(filterPacks(results, packsNever)); len(got) != 1 || got[0] != results[1].Title {
 		t.Errorf("packsNever kept %v, want the single episode", got)
+	}
+}
+
+// A season with an episode held after its file was removed is not wanted
+// in full, so it is never searched as a pack (which would fetch the held
+// episode again), and the held episode is not searched at all.
+func TestPlanSeriesSearch_SkipsHeldEpisodes(t *testing.T) {
+	held := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	episodes := []show.Episode{
+		{ID: "e1", SeasonNumber: 1, EpisodeNumber: 1, AirDate: "2025-01-01", Monitored: true, HeldSince: &held},
+		{ID: "e2", SeasonNumber: 1, EpisodeNumber: 2, AirDate: "2025-01-08", Monitored: true},
+		{ID: "e3", SeasonNumber: 1, EpisodeNumber: 3, AirDate: "2025-01-15", Monitored: true},
+	}
+	plan := planSeriesSearch("series-1", episodes, "2026-12-13")
+	var keys []string
+	for _, it := range plan {
+		keys = append(keys, searchKey(it.target))
+		if it.target.Packs != packsNever {
+			t.Errorf("%s may take a pack", searchKey(it.target))
+		}
+	}
+	if len(keys) != 2 || keys[0] != "series-1/1/2" || keys[1] != "series-1/1/3" {
+		t.Fatalf("plan = %v; want E02 and E03 alone", keys)
 	}
 }

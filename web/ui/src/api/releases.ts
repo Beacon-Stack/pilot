@@ -103,13 +103,26 @@ interface GrabReleaseInput {
   unchecked_seeds?: number;
 }
 
+// A grab or search a person asked for ends the holds of the episodes it
+// covers (held after their file was removed), so they are read again.
+function useRefreshEpisodes() {
+  const qc = useQueryClient();
+  return () => {
+    void qc.invalidateQueries({ queryKey: ["episodes"] });
+    void qc.invalidateQueries({ queryKey: ["series"] });
+    void qc.invalidateQueries({ queryKey: ["wanted"] });
+  };
+}
+
 export function useGrabRelease(seriesId: string) {
+  const refresh = useRefreshEpisodes();
   return useMutation({
     mutationFn: (release: GrabReleaseInput) =>
       apiFetch<void>(`/series/${seriesId}/releases/grab`, {
         method: "POST",
         body: JSON.stringify(release),
       }),
+    onSuccess: refresh,
   });
 }
 
@@ -120,17 +133,20 @@ interface AutoSearchInput {
 }
 
 interface AutoSearchResult {
-  result: "grabbed" | "no_match";
+  /** skipped: an automatic search left a held episode alone. */
+  result: "grabbed" | "no_match" | "skipped";
   release_title?: string;
   reason?: string;
 }
 
 export function useAutoSearch(seriesId: string) {
+  const refresh = useRefreshEpisodes();
   return useMutation({
     mutationFn: (input: AutoSearchInput) =>
       apiFetch<AutoSearchResult>(`/series/${seriesId}/auto-search`, {
         method: "POST",
         body: JSON.stringify(input),
       }),
+    onSettled: refresh,
   });
 }

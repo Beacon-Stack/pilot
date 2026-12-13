@@ -38,6 +38,8 @@ type wantedEpisodeBody struct {
 	AirDate       string `json:"air_date"       doc:"Air date (YYYY-MM-DD)"`
 	HasFile       bool   `json:"has_file"       doc:"Whether a file is linked to this episode"`
 	Monitored     bool   `json:"monitored"      doc:"Whether this episode is monitored"`
+	// Missing list only.
+	HeldSince *string `json:"held_since,omitempty" doc:"Set while the episode is held: its last file was removed through a removal request, and nothing automatic fetches it again until a person asks"`
 	// Cutoff-unmet list only.
 	CurrentQuality string `json:"current_quality,omitempty" doc:"Quality of the file on disk"`
 	CutoffQuality  string `json:"cutoff_quality,omitempty"  doc:"The profile's cutoff quality"`
@@ -90,6 +92,7 @@ func RegisterWantedRoutes(api huma.API, q db.Querier, profiles wanted.ProfileGet
 				AirDate:       dbutil.NullStringValue(r.AirDate),
 				HasFile:       r.HasFile,
 				Monitored:     r.Monitored,
+				HeldSince:     r.HeldSince,
 			})
 		}
 
@@ -251,6 +254,9 @@ func missingTargets(ctx context.Context, q db.Querier) ([]autoSearchParams, erro
 	}
 	ts := make([]autoSearchParams, 0, len(rows))
 	for _, r := range rows {
+		if r.HeldSince != nil {
+			continue // its file was removed on request; fetched again only when a person asks
+		}
 		ts = append(ts, episodeTarget(r.SeriesID, r.ID, r.SeasonNumber, r.EpisodeNumber))
 	}
 	return capTargets(ts), nil

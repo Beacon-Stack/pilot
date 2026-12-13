@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -184,5 +185,95 @@ func TestWithin(t *testing.T) {
 		if got := within(filepath.FromSlash(c.dir), filepath.FromSlash(c.p)); got != c.want {
 			t.Errorf("within(%q, %q) = %v", c.dir, c.p, got)
 		}
+	}
+}
+
+// Recycle, for files another app asked to have removed, never deletes:
+// with no bin it refuses and the file stays.
+func TestRecycle_NoBinLeavesTheFile(t *testing.T) {
+	f := newFixture(t)
+	f.mm.st.RecycleBinPath = "  "
+	file := filepath.Join(f.root, "Show", "ep.mkv")
+	write(t, file, "x")
+	if _, err := f.svc.Recycle(context.Background(), file, f.root); !errors.Is(err, ErrNoBin) {
+		t.Fatalf("Recycle with no bin = %v; want ErrNoBin", err)
+	}
+	if !exists(file) {
+		t.Fatal("the file was deleted with no bin set")
+	}
+}
+
+func TestRestore_PutsBackAndNeverOverwrites(t *testing.T) {
+	f := newFixture(t)
+	file := filepath.Join(f.root, "Show", "Season 01", "ep.mkv")
+	write(t, file, "old")
+	dest, err := f.svc.Recycle(context.Background(), file, f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, file, "new")
+	if err := f.svc.Restore(dest, file); !errors.Is(err, ErrTaken) {
+		t.Fatalf("restore over a file = %v; want ErrTaken", err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "new" || !exists(dest) {
+		t.Fatal("restore touched a file in the way")
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Restore(dest, file); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "old" || exists(dest) {
+		t.Fatalf("after restore: content %q, still in bin %v", b, exists(dest))
+	}
+}
+
+// Across filesystems a rename fails with EXDEV and the file is copied.
+// The copy must be whole and in the bin before the original name goes,
+// and another name of the file (a hard link) keeps the original bytes.
+func TestRecycle_AcrossFilesystemsCopiesThenRemoves(t *testing.T) {
+	f := newFixture(t)
+	f.svc.rename = func(oldpath, newpath string) error {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
+	}
+	file := filepath.Join(f.root, "Show", "Season 01", "ep.mkv")
+	other := filepath.Join(f.root, "Show", "Season 01", "ep other.mkv")
+	write(t, file, "the episode")
+	if err := os.Link(file, other); err != nil {
+		t.Fatal(err)
+	}
+	dest, err := f.svc.Recycle(context.Background(), file, f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists(file) {
+		t.Error("original name still in the library after the copy")
+	}
+	if got, _ := os.ReadFile(dest); string(got) != "the episode" {
+		t.Errorf("copy in the bin = %q", got)
+	}
+	if exists(dest + ".pilot-tmp") {
+		t.Error("temporary copy left behind")
+	}
+	if got, _ := os.ReadFile(other); string(got) != "the episode" {
+		t.Errorf("other name = %q; the copy must not touch it", got)
+	}
+
+	// A copy that cannot be made leaves the original where it is.
+	if os.Geteuid() == 0 {
+		return // root writes into read-only folders
+	}
+	write(t, file, "again")
+	binDir := filepath.Dir(dest)
+	if err := os.Chmod(binDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(binDir, 0o755) }()
+	if _, err := f.svc.Recycle(context.Background(), file, f.root); err == nil {
+		t.Fatal("a failed copy reported success")
+	}
+	if !exists(file) {
+		t.Error("original removed although the copy failed")
 	}
 }

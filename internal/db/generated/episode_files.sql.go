@@ -10,20 +10,21 @@ import (
 )
 
 const createEpisodeFile = `-- name: CreateEpisodeFile :one
-INSERT INTO episode_files (id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at
+INSERT INTO episode_files (id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at, grab_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at, grab_id
 `
 
 type CreateEpisodeFileParams struct {
-	ID          string `json:"id"`
-	EpisodeID   string `json:"episodeId"`
-	SeriesID    string `json:"seriesId"`
-	Path        string `json:"path"`
-	SizeBytes   int64  `json:"sizeBytes"`
-	QualityJson string `json:"qualityJson"`
-	ImportedAt  string `json:"importedAt"`
-	IndexedAt   string `json:"indexedAt"`
+	ID          string  `json:"id"`
+	EpisodeID   string  `json:"episodeId"`
+	SeriesID    string  `json:"seriesId"`
+	Path        string  `json:"path"`
+	SizeBytes   int64   `json:"sizeBytes"`
+	QualityJson string  `json:"qualityJson"`
+	ImportedAt  string  `json:"importedAt"`
+	IndexedAt   string  `json:"indexedAt"`
+	GrabID      *string `json:"grabId"`
 }
 
 func (q *Queries) CreateEpisodeFile(ctx context.Context, arg CreateEpisodeFileParams) (EpisodeFile, error) {
@@ -36,6 +37,7 @@ func (q *Queries) CreateEpisodeFile(ctx context.Context, arg CreateEpisodeFilePa
 		arg.QualityJson,
 		arg.ImportedAt,
 		arg.IndexedAt,
+		arg.GrabID,
 	)
 	var i EpisodeFile
 	err := row.Scan(
@@ -47,6 +49,7 @@ func (q *Queries) CreateEpisodeFile(ctx context.Context, arg CreateEpisodeFilePa
 		&i.QualityJson,
 		&i.ImportedAt,
 		&i.IndexedAt,
+		&i.GrabID,
 	)
 	return i, err
 }
@@ -61,7 +64,7 @@ func (q *Queries) DeleteEpisodeFile(ctx context.Context, id string) error {
 }
 
 const getEpisodeFile = `-- name: GetEpisodeFile :one
-SELECT id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at FROM episode_files WHERE id = ?
+SELECT id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at, grab_id FROM episode_files WHERE id = ?
 `
 
 func (q *Queries) GetEpisodeFile(ctx context.Context, id string) (EpisodeFile, error) {
@@ -76,12 +79,13 @@ func (q *Queries) GetEpisodeFile(ctx context.Context, id string) (EpisodeFile, e
 		&i.QualityJson,
 		&i.ImportedAt,
 		&i.IndexedAt,
+		&i.GrabID,
 	)
 	return i, err
 }
 
 const getEpisodeFileByPath = `-- name: GetEpisodeFileByPath :one
-SELECT id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at FROM episode_files WHERE path = ?
+SELECT id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at, grab_id FROM episode_files WHERE path = ?
 `
 
 func (q *Queries) GetEpisodeFileByPath(ctx context.Context, path string) (EpisodeFile, error) {
@@ -96,6 +100,7 @@ func (q *Queries) GetEpisodeFileByPath(ctx context.Context, path string) (Episod
 		&i.QualityJson,
 		&i.ImportedAt,
 		&i.IndexedAt,
+		&i.GrabID,
 	)
 	return i, err
 }
@@ -171,7 +176,7 @@ func (q *Queries) ListAllEpisodeFiles(ctx context.Context) ([]ListAllEpisodeFile
 }
 
 const listEpisodeFilesByEpisodeID = `-- name: ListEpisodeFilesByEpisodeID :many
-SELECT id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at FROM episode_files WHERE episode_id = ? ORDER BY path ASC
+SELECT id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at, grab_id FROM episode_files WHERE episode_id = ? ORDER BY path ASC
 `
 
 func (q *Queries) ListEpisodeFilesByEpisodeID(ctx context.Context, episodeID string) ([]EpisodeFile, error) {
@@ -192,6 +197,7 @@ func (q *Queries) ListEpisodeFilesByEpisodeID(ctx context.Context, episodeID str
 			&i.QualityJson,
 			&i.ImportedAt,
 			&i.IndexedAt,
+			&i.GrabID,
 		); err != nil {
 			return nil, err
 		}
@@ -207,7 +213,7 @@ func (q *Queries) ListEpisodeFilesByEpisodeID(ctx context.Context, episodeID str
 }
 
 const listEpisodeFilesBySeriesID = `-- name: ListEpisodeFilesBySeriesID :many
-SELECT id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at FROM episode_files WHERE series_id = ? ORDER BY path ASC
+SELECT id, episode_id, series_id, path, size_bytes, quality_json, imported_at, indexed_at, grab_id FROM episode_files WHERE series_id = ? ORDER BY path ASC
 `
 
 func (q *Queries) ListEpisodeFilesBySeriesID(ctx context.Context, seriesID string) ([]EpisodeFile, error) {
@@ -228,6 +234,7 @@ func (q *Queries) ListEpisodeFilesBySeriesID(ctx context.Context, seriesID strin
 			&i.QualityJson,
 			&i.ImportedAt,
 			&i.IndexedAt,
+			&i.GrabID,
 		); err != nil {
 			return nil, err
 		}
