@@ -549,8 +549,8 @@ func grabToBody(row db.GrabHistory) *grabHistoryBody {
 // user wants Pilot to pick a different release for the same episode.
 // The existing auto-search-episode endpoint can do the search itself,
 // but the caller (Haul UI) only knows the info_hash — so this endpoint
-// looks the grab up, blocklists the dead release, and forwards into
-// the same flow with source="manual_research" so the stall watcher's
+// looks the grab up and has replaceGrab search and swap, with
+// source="manual_research" so the stall watcher's
 // circuit breaker treats it as user-initiated rather than counting it
 // as another auto-retry.
 func registerResearchEndpoint(
@@ -561,6 +561,9 @@ func registerResearchEndpoint(
 	blocklistSvc *blocklist.Service,
 	qualitySvc *quality.Service,
 ) {
+	deps := newReplaceDeps(autoSearchDeps{
+		ShowSvc: showSvc, IndexerSvc: indexerSvc, DownloaderSvc: downloaderSvc, BlocklistSvc: blocklistSvc, QualitySvc: qualitySvc,
+	}, slog.Default())
 	type input struct {
 		Hash string `path:"hash" doc:"BitTorrent info hash of the dead grab"`
 	}
@@ -573,7 +576,7 @@ func registerResearchEndpoint(
 		Method:      http.MethodPost,
 		Path:        "/api/v1/grabs/by-hash/{hash}/research",
 		Summary:     "Re-search and grab an alternative release for a stalled torrent",
-		Description: "Looks up the grab by info_hash, blocklists the dead release, then runs the auto-search flow to pick a different release for the same episode. Bypasses the stall-watcher circuit breaker since the request is user-initiated.",
+		Description: "Looks up the grab by info_hash and searches for a different release of the same episode, or season for a pack. Once that is in the download client, the dead release is blocklisted and its torrent removed (downloaded data stays on disk). When nothing is found, nothing changes. Bypasses the stall-watcher circuit breaker since the request is user-initiated.",
 		Tags:        []string{"Releases"},
 	}, func(ctx context.Context, in *input) (*output, error) {
 		// 1. Look up the grab.
@@ -585,67 +588,11 @@ func registerResearchEndpoint(
 			return nil, huma.NewError(http.StatusInternalServerError, "lookup grab failed", err)
 		}
 
-		// 2. Blocklist the dead release. user_marked semantics — the
-		// user explicitly said "this one's bad". Idempotent: if the
-		// stall watcher already added it, swallow the duplicate.
-		if blocklistSvc != nil {
-			addErr := blocklistSvc.Add(
-				ctx,
-				grab.SeriesID,
-				dbutil.NullStringValue(grab.EpisodeID),
-				grab.ReleaseGuid,
-				grab.ReleaseTitle,
-				dbutil.NullStringValue(grab.IndexerID),
-				grab.Protocol,
-				grab.Size,
-				"user-initiated research from Haul stalled list",
-			)
-			if addErr != nil && !errors.Is(addErr, blocklist.ErrAlreadyBlocklisted) {
-				return nil, huma.NewError(http.StatusInternalServerError, "failed to blocklist dead release", addErr)
-			}
+		// 2. Find another release and swap to it.
+		body, err := replaceGrab(ctx, deps, grab, "manual_research")
+		if errors.Is(err, show.ErrNotFound) {
+			return nil, huma.Error404NotFound("the episode this download was for is gone")
 		}
-
-		// 3. Remove the original torrent from the download client so the
-		// user doesn't end up with the dead release AND the new one both
-		// running. Best-effort: if the download client is gone or the
-		// torrent has already been removed, log and continue — losing
-		// the alternative grab because the dead one's gone is worse.
-		if downloaderSvc != nil && grab.DownloadClientID != nil && grab.ClientItemID != nil {
-			client, cErr := downloaderSvc.ClientFor(ctx, *grab.DownloadClientID)
-			if cErr == nil {
-				if rErr := client.Remove(ctx, *grab.ClientItemID, false); rErr != nil {
-					// keep_files=false would also delete files on disk
-					// — but the user might want to manually rescue
-					// partial data, so we err on the safe side and only
-					// remove from the engine.
-					_ = rErr
-				}
-			}
-		}
-
-		// 4. Mark the original grab as failed so it stops surfacing as
-		// "currently downloading" anywhere. Best-effort.
-		_ = indexerSvc.UpdateGrabStatus(ctx, grab.ID, "failed")
-
-		// 5. Run the same flow as the auto-search endpoint.
-		body, err := runAutoSearchAndGrab(ctx, autoSearchDeps{
-			ShowSvc:       showSvc,
-			IndexerSvc:    indexerSvc,
-			DownloaderSvc: downloaderSvc,
-			BlocklistSvc:  blocklistSvc,
-			QualitySvc:    qualitySvc,
-		}, autoSearchParams{
-			SeriesID: grab.SeriesID,
-			Season: func() int {
-				if grab.SeasonNumber == nil {
-					return 0
-				}
-				return int(*grab.SeasonNumber)
-			}(),
-			Episode:   0, // grab_history doesn't carry episode-number; let auto-search find any episode in the season
-			EpisodeID: dbutil.NullStringValue(grab.EpisodeID),
-			Source:    "manual_research",
-		})
 		if err != nil {
 			return nil, err
 		}

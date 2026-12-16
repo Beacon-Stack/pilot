@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -67,6 +68,9 @@ type autoSearchParams struct {
 	// season's Search button, Grab again on a removed file). It ends the
 	// holds of the episodes it covers; any other search skips them.
 	Asked bool
+	// Replaces is the stalled grab this search is to replace. Its release
+	// is never picked again, not even from another indexer.
+	Replaces *db.GrabHistory
 }
 
 // heldReason is why an automatic search skipped a held episode.
@@ -164,6 +168,30 @@ func pickBestViable(viable []indexer.SearchResult) indexer.SearchResult {
 		}
 	}
 	return best
+}
+
+// pickUnblocked is pickBestViable, passing over torrents blocklisted by
+// info hash: indexers list one torrent under their own GUIDs, so a dead
+// one comes back from the next indexer. ok is false when none is left.
+func pickUnblocked(ctx context.Context, blocklistSvc *blocklist.Service, viable []indexer.SearchResult) (best indexer.SearchResult, ok bool) {
+	for len(viable) > 0 {
+		best = pickBestViable(viable)
+		hash := resultHash(best.DownloadURL)
+		if blocklistSvc == nil || hash == "" {
+			return best, true
+		}
+		if blocked, err := blocklistSvc.IsBlocklistedGUIDOrInfoHash(ctx, best.GUID, hash); err != nil || !blocked {
+			return best, true
+		}
+		kept := make([]indexer.SearchResult, 0, len(viable))
+		for _, r := range viable {
+			if resultHash(r.DownloadURL) != hash {
+				kept = append(kept, r)
+			}
+		}
+		viable = kept
+	}
+	return indexer.SearchResult{}, false
 }
 
 // autoSearchResultBody is shared between the public auto-search
@@ -287,6 +315,9 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 		if blocked[r.GUID] {
 			continue
 		}
+		if p.Replaces != nil && isReplaced(p.Replaces, r.GUID, r.Title, resultHash(r.DownloadURL)) {
+			continue
+		}
 		viable = append(viable, r)
 	}
 
@@ -301,7 +332,22 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 		}, nil
 	}
 
-	best := pickBestViable(viable)
+	// A caller that stopped waiting was told nothing came of this; with a
+	// download to replace, that has to stay true.
+	if p.Replaces != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ctx = context.WithoutCancel(ctx)
+	}
+
+	best, ok := pickUnblocked(ctx, blocklistSvc, viable)
+	if !ok {
+		return &autoSearchResultBody{
+			Result: "no_match",
+			Reason: fmt.Sprintf("found %d results but all were filtered (below min_seeders or on blocklist)", len(results)),
+		}, nil
+	}
 
 	// Look up series for TMDB id + title (used by Haul's history
 	// index and rename-on-complete). Best-effort; fall back to
@@ -363,6 +409,16 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 				Result:       "no_match",
 				ReleaseTitle: best.Title,
 				Reason:       "download client rejected: " + addErr.Error(),
+			}, nil
+		}
+		if p.Replaces != nil && itemID != "" && strings.EqualFold(itemID, dbutil.NullStringValue(p.Replaces.ClientItemID)) {
+			// A .torrent link hides its info hash until it is added. This
+			// one is the stalled torrent itself, so the client still has
+			// one torrent, and removing the "old" one would lose both.
+			_ = indexerSvc.UpdateGrabStatus(ctx, row.ID, "failed")
+			return &autoSearchResultBody{
+				Result: "no_match",
+				Reason: "the best other release turned out to be the same torrent",
 			}, nil
 		}
 		_ = indexerSvc.UpdateGrabDownloadClient(ctx, db.UpdateGrabDownloadClientParams{

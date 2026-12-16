@@ -107,6 +107,15 @@ func (s *Service) AddFromDownloadFailure(ctx context.Context, p StallEntry) erro
 	return s.insert(ctx, insertParams(p))
 }
 
+// AddUserMarked inserts a blocklist entry for a download a person asked to
+// replace. Reason is forced to ReasonUserMarked, so it does not count
+// toward the circuit breaker; InfoHash keeps the same torrent from coming
+// back under another indexer's GUID. Idempotent like AddFromStall.
+func (s *Service) AddUserMarked(ctx context.Context, p StallEntry) error {
+	p.Reason = ReasonUserMarked
+	return s.insert(ctx, insertParams(p))
+}
+
 // StallEntry is the shape of a stall-triggered blocklist insert.
 type StallEntry struct {
 	SeriesID     string
