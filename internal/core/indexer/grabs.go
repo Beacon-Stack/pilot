@@ -89,6 +89,17 @@ func (s *Service) CreateGrab(ctx context.Context, req GrabRequest) (db.GrabHisto
 	return row, nil
 }
 
+// ActiveGrabs returns the grabs still waiting or downloading, newest
+// first. Stalled, failed, removed and completed grabs are not active.
+func (s *Service) ActiveGrabs(ctx context.Context) ([]db.GrabHistory, error) {
+	return s.q.ListActiveGrabs(ctx)
+}
+
+// GrabByID returns one grab. sql.ErrNoRows when there is none.
+func (s *Service) GrabByID(ctx context.Context, id string) (db.GrabHistory, error) {
+	return s.q.GetGrabByID(ctx, id)
+}
+
 // UpdateGrabDownloadClient records the download client and client-assigned item ID
 // on an existing grab history entry. Called after a release is successfully submitted
 // to a download client.

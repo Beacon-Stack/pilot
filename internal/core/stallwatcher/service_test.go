@@ -597,6 +597,9 @@ func TestTick_SeasonPackRetryCarriesSeason(t *testing.T) {
 	if s, _ := ev.Data["season"].(int64); s != 2 {
 		t.Errorf("retry event season = %v, want 2 (a season pack has no episode to search)", ev.Data["season"])
 	}
+	if ev.Data["replace_grab_id"] != "grab-1" {
+		t.Errorf("replace_grab_id = %v; without it the stalled torrent stays in Haul", ev.Data["replace_grab_id"])
+	}
 	if ev.Data["episode_id"] != "" {
 		t.Errorf("episode_id = %v, want empty for a season pack", ev.Data["episode_id"])
 	}

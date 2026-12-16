@@ -110,3 +110,21 @@ func TestAutoSearchRetry_DropsDuplicateInFlight(t *testing.T) {
 		t.Fatalf("search calls = %d, want 1", len(rec.calls))
 	}
 }
+
+// A stalled grab is swapped, so its torrent does not stay behind in the
+// download client next to the replacement.
+func TestAutoSearchRetry_ReplacesAStalledGrab(t *testing.T) {
+	rec := &retryRecorder{}
+	r := newRetrier(rec)
+	var replaced []string
+	r.replace = func(_ context.Context, grabID string) (*autoSearchResultBody, error) {
+		replaced = append(replaced, grabID)
+		return &autoSearchResultBody{Result: "grabbed"}, nil
+	}
+	r.handle(context.Background(), retryEvent(map[string]any{
+		"series_id": "series-1", "episode_id": "ep-5", "replace_grab_id": "grab-1",
+	}))
+	if len(replaced) != 1 || replaced[0] != "grab-1" || len(rec.calls) != 0 {
+		t.Fatalf("replaced %v, plain searches %+v; want grab-1 replaced and nothing else", replaced, rec.calls)
+	}
+}

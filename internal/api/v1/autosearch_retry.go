@@ -36,6 +36,13 @@ func NewAutoSearchRetryHandler(
 	}
 	r := &autoSearchRetrier{
 		logger: logger,
+		replace: func(ctx context.Context, grabID string) (*autoSearchResultBody, error) {
+			grab, err := indexerSvc.GrabByID(ctx, grabID)
+			if err != nil {
+				return nil, err
+			}
+			return replaceGrab(ctx, newReplaceDeps(deps, logger), grab, "auto_search")
+		},
 		lookupEpisode: func(ctx context.Context, id string) (int, int, error) {
 			ep, err := showSvc.GetEpisode(ctx, id)
 			if err != nil {
@@ -54,7 +61,10 @@ type autoSearchRetrier struct {
 	logger        *slog.Logger
 	lookupEpisode func(ctx context.Context, episodeID string) (season, episode int, err error)
 	search        func(ctx context.Context, p autoSearchParams) (*autoSearchResultBody, error)
-	inflight      sync.Map // target key -> struct{}; drops duplicate concurrent retries
+	// replace searches for another release of a stalled grab and, once it
+	// is downloading, removes the stalled torrent.
+	replace  func(ctx context.Context, grabID string) (*autoSearchResultBody, error)
+	inflight sync.Map // target key -> struct{}; drops duplicate concurrent retries
 }
 
 func (r *autoSearchRetrier) handle(ctx context.Context, e events.Event) {
@@ -65,6 +75,19 @@ func (r *autoSearchRetrier) handle(ctx context.Context, e events.Event) {
 	episodeID := eventString(e.Data, "episode_id")
 	if seriesID == "" {
 		r.logger.Warn("auto-search retry: event has no series_id")
+		return
+	}
+
+	// The stall watcher names the grab to replace; its torrent is still in
+	// the download client and has to go once there is another.
+	if grabID := eventString(e.Data, "replace_grab_id"); grabID != "" {
+		res, err := r.replace(ctx, grabID)
+		if err != nil {
+			r.logger.Warn("auto-search retry: replacing a stalled grab failed", "series_id", seriesID, "grab_id", grabID, "error", err)
+			return
+		}
+		r.logger.Info("auto-search retry finished", "series_id", seriesID, "grab_id", grabID,
+			"result", res.Result, "release", res.ReleaseTitle, "reason", res.Reason)
 		return
 	}
 

@@ -321,9 +321,10 @@ func (s *Service) handleStall(ctx context.Context, st haul.StalledTorrent, inGra
 		// the event too, or the handler has nothing to search for (the
 		// same payload failedgrab sends).
 		data := map[string]any{
-			"series_id":   grab.SeriesID,
-			"episode_id":  dbutil.NullStringValue(grab.EpisodeID),
-			"retry_count": recentStalls + 1,
+			"series_id":       grab.SeriesID,
+			"episode_id":      dbutil.NullStringValue(grab.EpisodeID),
+			"retry_count":     recentStalls + 1,
+			"replace_grab_id": grab.ID,
 		}
 		if grab.SeasonNumber != nil {
 			data["season"] = *grab.SeasonNumber

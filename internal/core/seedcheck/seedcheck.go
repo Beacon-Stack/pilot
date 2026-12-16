@@ -47,11 +47,16 @@ func (c Candidate) target() (hash string, trackers []string) {
 	return hash, trackers
 }
 
+// Hash is the candidate's info hash in lowercase hex, "" when unknown.
+func (c Candidate) Hash() string {
+	hash, _ := c.target()
+	return hash
+}
+
 // Checkable reports whether the candidate's info hash is known, which is
 // what a check needs.
 func (c Candidate) Checkable() bool {
-	hash, _ := c.target()
-	return hash != ""
+	return c.Hash() != ""
 }
 
 // Verdict is what trackers said about one release.
