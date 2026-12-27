@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2/humatest"
@@ -105,10 +106,16 @@ func TestDiscoverBrowse_VandalisedTitles(t *testing.T) {
 }
 
 // suggestTMDB answers the name searches a Discover search runs besides titles.
-type suggestTMDB struct{ paths []string }
+// The searches run at the same time, hence the lock.
+type suggestTMDB struct {
+	mu    sync.Mutex
+	paths []string
+}
 
 func (s *suggestTMDB) Get(_ context.Context, path string, _ url.Values, dst any) error {
+	s.mu.Lock()
 	s.paths = append(s.paths, path)
+	s.mu.Unlock()
 	answers := map[string]string{
 		"/search/person":  `{"results":[{"id":17419,"name":"Bryan Cranston","known_for_department":"Acting"}]}`,
 		"/search/keyword": `{"results":[{"id":9882,"name":"space"}]}`,
