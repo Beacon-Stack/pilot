@@ -12,14 +12,29 @@ import {
   DiscoverUnavailable,
 } from "@beacon-shared/Discover";
 import { discoverRegion, useDiscoverState } from "@beacon-shared/discoverState";
+import { DiscoverSuggestions } from "@beacon-shared/DiscoverSuggestions";
+import { useDiscoverSuggest } from "@beacon-shared/discoverSuggest";
 import DiscoverCard from "./DiscoverCard";
 
 const region = discoverRegion();
 
 export default function DiscoverPage() {
   const s = useDiscoverState();
-  const browse = useDiscoverBrowse({ category: s.category, page: s.page, region, ...s.filters }, !s.searching);
+  const browse = useDiscoverBrowse(
+    {
+      category: s.category,
+      page: s.page,
+      region,
+      genre: s.filters.genre,
+      provider: s.filters.provider,
+      minRating: s.filters.minRating,
+      pivot: s.pivot,
+    },
+    !s.searching,
+  );
   const search = useDiscoverSearch(s.query, s.page, s.searching);
+  // People, keywords and studios the search also matched.
+  const suggest = useDiscoverSuggest(s.query, s.searching);
   const { data: genres } = useGenreList();
   const { data: providers } = useDiscoverProviders(region);
   const { data: tmdbIds } = useLibraryTmdbIds();
@@ -47,7 +62,11 @@ export default function DiscoverPage() {
         genres={genres}
         providers={providers}
         region={region}
+        pivot={s.pivot}
+        onClearPivot={s.clearPivot}
       />
+
+      {s.searching && suggest.data && <DiscoverSuggestions suggestions={suggest.data} />}
 
       {unavailable ? (
         <DiscoverUnavailable app="Pilot" message={unavailable.detail} />

@@ -1,4 +1,5 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import type { DiscoverPivot } from "@beacon-shared/discoverState";
 import { apiFetch } from "./client";
 
 interface DiscoverCast {
@@ -97,6 +98,8 @@ export interface DiscoverBrowseParams {
   provider: number;
   minRating: number;
   region: string;
+  /** The keyword or studio a search suggestion narrowed the list to. */
+  pivot: DiscoverPivot | null;
 }
 
 export interface StreamingService {
@@ -113,9 +116,10 @@ export function useDiscoverBrowse(p: DiscoverBrowseParams, enabled = true) {
     ...(p.genre ? { genre: String(p.genre) } : {}),
     ...(p.provider ? { provider: String(p.provider) } : {}),
     ...(p.minRating ? { min_rating: String(p.minRating) } : {}),
+    ...(p.pivot ? { [p.pivot.kind]: String(p.pivot.id) } : {}),
   });
   return useQuery({
-    queryKey: ["discover", "browse", p],
+    queryKey: ["discover", "browse", qs.toString()],
     queryFn: () => apiFetch<DiscoverListResponse>(`/discover/browse?${qs}`),
     enabled,
     placeholderData: keepPreviousData,
