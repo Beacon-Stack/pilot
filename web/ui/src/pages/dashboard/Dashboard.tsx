@@ -1,7 +1,8 @@
-import { AVAILABILITY, asAvailability, availabilityLabel } from "@/lib/availability";
+import { AVAILABILITY, asAvailability, availabilityLabel, type Availability } from "@/lib/availability";
 import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useSeriesList } from "@/api/series";
+import { useLibraries } from "@/api/libraries";
 import {
   useCollectionStats,
   useStorageStats,
@@ -11,6 +12,13 @@ import { Poster } from "@/components/Poster";
 import { formatBytes } from "@/lib/utils";
 import type { Series } from "@/types";
 import SeriesBulkBar from "./SeriesBulkBar";
+import {
+  DEFAULT_LIBRARY_FILTERS,
+  LibraryFilterBar,
+  filterLibrary,
+  hasLibraryFilters,
+  type LibraryFilterState,
+} from "@beacon-shared/LibraryFilters";
 
 function SeriesCard({
   series,
@@ -228,6 +236,8 @@ export default function Dashboard() {
   const { data: storStats } = useStorageStats();
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [filters, setFilters] = useState<LibraryFilterState>(DEFAULT_LIBRARY_FILTERS);
+  const { data: libraries } = useLibraries();
 
   function toggle(id: string) {
     setSelected((cur) => {
@@ -251,19 +261,41 @@ export default function Dashboard() {
     hasQualityFilter,
   );
 
+  // The statuses to offer: the ones some series is in, in the usual order.
+  const statuses = useMemo(() => {
+    const present = new Set((data?.series ?? []).map((s) => s.availability));
+    return (Object.keys(AVAILABILITY) as Availability[])
+      .filter((a) => present.has(a))
+      .map((a) => ({ value: a, label: AVAILABILITY[a].label }));
+  }, [data]);
+
   const visibleSeries = useMemo(() => {
-    const all = data?.series ?? [];
-    if (!hasQualityFilter) return all;
-    if (!filterIDs) return [];
-    const allow = new Set(filterIDs);
-    return all.filter((s) => allow.has(s.id));
-  }, [data, hasQualityFilter, filterIDs]);
+    let all = data?.series ?? [];
+    if (hasQualityFilter) {
+      if (!filterIDs) return [];
+      const allow = new Set(filterIDs);
+      all = all.filter((s) => allow.has(s.id));
+    }
+    return filterLibrary(all, filters, {
+      otherTitles: (s) => s.alternate_titles ?? [],
+      status: (s) => s.availability,
+      sortTitle: (s) => s.sort_title,
+    });
+  }, [data, hasQualityFilter, filterIDs, filters]);
+
+  const hasFilters = hasQualityFilter || hasLibraryFilters(filters);
 
   function clearQualityFilter() {
     const next = new URLSearchParams(searchParams);
     next.delete("quality_resolution");
     next.delete("quality_source");
     setSearchParams(next);
+  }
+
+  function clearFilters() {
+    // The sort order isn't a filter, so it stays as chosen.
+    setFilters((f) => ({ ...DEFAULT_LIBRARY_FILTERS, sortField: f.sortField, sortDir: f.sortDir }));
+    if (hasQualityFilter) clearQualityFilter();
   }
 
   return (
@@ -290,7 +322,7 @@ export default function Dashboard() {
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           {data && (
             <span style={{ fontSize: 13, color: "var(--color-text-muted)" }}>
-              {hasQualityFilter
+              {hasFilters
                 ? `${visibleSeries.length} of ${data.total} series`
                 : `${data.total} series`}
             </span>
@@ -386,6 +418,8 @@ export default function Dashboard() {
         <StatCard label="Total Size" value={storStats ? formatBytes(storStats.total_bytes) : undefined} />
       </div>
 
+      <LibraryFilterBar state={filters} onChange={setFilters} statuses={statuses} libraries={libraries} />
+
       {isError && (
         <div
           style={{
@@ -427,13 +461,13 @@ export default function Dashboard() {
             color: "var(--color-text-muted)",
           }}
         >
-          {hasQualityFilter ? (
+          {hasFilters ? (
             <>
               <p style={{ margin: 0, fontSize: 15, fontWeight: 500, color: "var(--color-text-secondary)" }}>
-                No series match this quality filter
+                No series match the current filters.
               </p>
               <button
-                onClick={clearQualityFilter}
+                onClick={clearFilters}
                 style={{
                   marginTop: 12,
                   background: "transparent",
@@ -445,7 +479,7 @@ export default function Dashboard() {
                   cursor: "pointer",
                 }}
               >
-                Clear filter
+                Clear filters
               </button>
             </>
           ) : (
