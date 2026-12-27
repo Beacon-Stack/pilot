@@ -27,6 +27,8 @@ type BrowseFilter struct {
 	GenreID    int
 	ProviderID int     // TMDB watch provider (e.g. 8 = Netflix); needs Region
 	MinRating  float64 // TMDB vote average, 0-10
+	KeywordID  int     // TMDB keyword (e.g. 9882 = space)
+	CompanyID  int     // TMDB production company (e.g. 1957 = Warner Bros. Television)
 	Region     string  // ISO 3166-1 country, e.g. "US"
 	Today      time.Time
 }
@@ -106,6 +108,12 @@ func BrowseQuery(f BrowseFilter) (string, url.Values, error) {
 		p.Set("with_watch_providers", strconv.Itoa(f.ProviderID))
 		p.Set("watch_region", region)
 		p.Set("with_watch_monetization_types", "flatrate|free|ads")
+	}
+	if f.KeywordID > 0 {
+		p.Set("with_keywords", strconv.Itoa(f.KeywordID))
+	}
+	if f.CompanyID > 0 {
+		p.Set("with_companies", strconv.Itoa(f.CompanyID))
 	}
 	if f.MinRating > 0 {
 		p.Set("vote_average.gte", strconv.FormatFloat(f.MinRating, 'f', 1, 64))

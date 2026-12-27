@@ -6,6 +6,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2/humatest"
@@ -37,7 +40,7 @@ func (m *browseMeta) SearchPaginated(_ context.Context, q string, page int) (*tm
 func TestDiscoverBrowse(t *testing.T) {
 	_, api := humatest.New(t)
 	meta := &browseMeta{}
-	RegisterDiscoverRoutes(api, show.NewService(nil, meta, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	RegisterDiscoverRoutes(api, show.NewService(nil, meta, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil))), nil)
 
 	resp := api.Get("/api/v1/discover/browse?category=new&page=2&genre=18&provider=8&min_rating=7.5&region=gb")
 	if resp.Code != http.StatusOK {
@@ -51,6 +54,11 @@ func TestDiscoverBrowse(t *testing.T) {
 	_ = json.Unmarshal(resp.Body.Bytes(), &body)
 	if len(body.Results) != 1 || body.Results[0].Rating != 8.1 || body.TotalPages != 4 {
 		t.Errorf("body %+v", body)
+	}
+
+	// A keyword or studio chip narrows a list.
+	if resp := api.Get("/api/v1/discover/browse?category=popular&keyword=9882&company=1957"); resp.Code != http.StatusOK || meta.got.KeywordID != 9882 || meta.got.CompanyID != 1957 {
+		t.Errorf("keyword and company: %d %+v", resp.Code, meta.got)
 	}
 
 	if resp := api.Get("/api/v1/discover/browse?category=on-the-air"); resp.Code != http.StatusUnprocessableEntity {
@@ -87,11 +95,69 @@ func (m *vandalMeta) Browse(context.Context, tmdbtv.BrowseFilter) (*tmdbtv.Pagin
 // A vandalised TMDB title shows the original title; junk in both is dropped.
 func TestDiscoverBrowse_VandalisedTitles(t *testing.T) {
 	_, api := humatest.New(t)
-	RegisterDiscoverRoutes(api, show.NewService(nil, &vandalMeta{}, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	RegisterDiscoverRoutes(api, show.NewService(nil, &vandalMeta{}, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil))), nil)
 	resp := api.Get("/api/v1/discover/browse?category=new")
 	var body discoverListBody
 	_ = json.Unmarshal(resp.Body.Bytes(), &body)
 	if len(body.Results) != 2 || body.Results[0].Title != "The Body" || body.Results[1].Title != "VisionQuest" {
 		t.Errorf("results %+v", body.Results)
+	}
+}
+
+// suggestTMDB answers the name searches a Discover search runs besides titles.
+type suggestTMDB struct{ paths []string }
+
+func (s *suggestTMDB) Get(_ context.Context, path string, _ url.Values, dst any) error {
+	s.paths = append(s.paths, path)
+	answers := map[string]string{
+		"/search/person":  `{"results":[{"id":17419,"name":"Bryan Cranston","known_for_department":"Acting"}]}`,
+		"/search/keyword": `{"results":[{"id":9882,"name":"space"}]}`,
+		"/search/company": `{"results":[{"id":1957,"name":"Warner Bros. Television","logo_path":"/wb.png"}]}`,
+	}
+	return json.Unmarshal([]byte(answers[path]), dst)
+}
+
+// A search suggests people, keywords and studios. TV has no collections, so
+// Pilot never asks TMDB for them.
+func TestDiscoverSuggest(t *testing.T) {
+	_, api := humatest.New(t)
+	tmdb := &suggestTMDB{}
+	RegisterDiscoverRoutes(api, show.NewService(nil, &browseMeta{}, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil))), tmdb)
+
+	resp := api.Get("/api/v1/discover/suggest?q=bryan")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("suggest %d: %s", resp.Code, resp.Body.String())
+	}
+	var body struct {
+		People, Collections, Keywords, Companies []struct {
+			ID     int    `json:"id"`
+			Name   string `json:"name"`
+			Detail string `json:"detail"`
+		}
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.People) != 1 || body.People[0].Name != "Bryan Cranston" || body.People[0].Detail != "Acting" {
+		t.Errorf("people %+v", body.People)
+	}
+	if len(body.Keywords) != 1 || body.Keywords[0].ID != 9882 || len(body.Companies) != 1 || body.Companies[0].ID != 1957 {
+		t.Errorf("keywords %+v, companies %+v", body.Keywords, body.Companies)
+	}
+	if body.Collections == nil || len(body.Collections) != 0 {
+		t.Errorf("collections %+v, want an empty list", body.Collections)
+	}
+	sort.Strings(tmdb.paths)
+	if got := strings.Join(tmdb.paths, " "); got != "/search/company /search/keyword /search/person" {
+		t.Errorf("asked TMDB for %q", got)
+	}
+}
+
+// Without a TMDB key the suggestions say so, like the rest of Discover.
+func TestDiscoverSuggest_NoTMDB(t *testing.T) {
+	_, api := humatest.New(t)
+	RegisterDiscoverRoutes(api, show.NewService(nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil))), nil)
+	if resp := api.Get("/api/v1/discover/suggest?q=bryan"); resp.Code != http.StatusServiceUnavailable {
+		t.Errorf("suggest without TMDB: %d", resp.Code)
 	}
 }
