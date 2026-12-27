@@ -51,6 +51,10 @@ func TestBrowseQuery_TVFilters(t *testing.T) {
 			t.Errorf("%s=%q, want %q", k, p.Get(k), v)
 		}
 	}
+	_, p, err = BrowseQuery(BrowseFilter{Category: "popular", KeywordID: 9882, CompanyID: 1957, Today: today})
+	if err != nil || p.Get("with_keywords") != "9882" || p.Get("with_companies") != "1957" {
+		t.Errorf("keyword and company: %v, err %v", p, err)
+	}
 	if _, _, err := BrowseQuery(BrowseFilter{Category: "on-the-air"}); err == nil {
 		t.Error("unknown category should error")
 	}

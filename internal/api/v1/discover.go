@@ -8,6 +8,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/beacon-stack/pulse/pkg/tmdbsuggest"
+
 	"github.com/beacon-stack/pilot/internal/core/show"
 	"github.com/beacon-stack/pilot/internal/metadata/tmdbtv"
 )
@@ -97,6 +99,8 @@ type discoverBrowseInput struct {
 	Genre     int     `query:"genre" doc:"TMDB genre ID; 0 for any"`
 	Provider  int     `query:"provider" doc:"TMDB streaming service ID; 0 for any"`
 	MinRating float64 `query:"min_rating" minimum:"0" maximum:"10" doc:"Minimum TMDB rating (0-10)"`
+	Keyword   int     `query:"keyword" doc:"TMDB keyword ID; 0 for any"`
+	Company   int     `query:"company" doc:"TMDB production company ID; 0 for any"`
 	Region    string  `query:"region" default:"US" doc:"Country for streaming availability (ISO 3166-1)"`
 }
 
@@ -159,8 +163,15 @@ func paginatedToBody(pr *tmdbtv.PaginatedSeries) *discoverListBody {
 // Route registration
 
 // RegisterDiscoverRoutes registers the /api/v1/discover/* endpoints used by
-// the Discover detail page.
-func RegisterDiscoverRoutes(api huma.API, showSvc *show.Service) {
+// the Discover pages. tmdb is nil when Pilot has no TMDB key.
+func RegisterDiscoverRoutes(api huma.API, showSvc *show.Service, tmdb tmdbsuggest.Getter) {
+	// People, keywords and studios matching a search, so a search can lead
+	// somewhere other than a title. Shared with Prism; TV has no collections.
+	tmdbsuggest.Register(api, tmdbsuggest.Options{
+		TMDB:  tmdb,
+		Kinds: []tmdbsuggest.Kind{tmdbsuggest.People, tmdbsuggest.Keywords, tmdbsuggest.Companies},
+	})
+
 	// Browse with filters: one endpoint for every category, so genre,
 	// streaming service and rating can be combined with any of them.
 	huma.Register(api, huma.Operation{
@@ -168,7 +179,7 @@ func RegisterDiscoverRoutes(api huma.API, showSvc *show.Service) {
 		Method:      http.MethodGet,
 		Path:        "/api/v1/discover/browse",
 		Summary:     "Browse TV series by category with optional filters",
-		Description: "Categories: trending, popular, top-rated, new (series that premiered on a streaming service in the last 90 days), coming-soon (premiering in the next 90 days). Filters are ignored for trending.",
+		Description: "Categories: trending, popular, top-rated, new (series that premiered on a streaming service in the last 90 days), coming-soon (premiering in the next 90 days). Filters, keyword and company are ignored for trending.",
 		Tags:        []string{"Discover"},
 	}, func(ctx context.Context, input *discoverBrowseInput) (*discoverListOutput, error) {
 		pr, err := showSvc.DiscoverBrowse(ctx, tmdbtv.BrowseFilter{
@@ -177,6 +188,8 @@ func RegisterDiscoverRoutes(api huma.API, showSvc *show.Service) {
 			GenreID:    input.Genre,
 			ProviderID: input.Provider,
 			MinRating:  input.MinRating,
+			KeywordID:  input.Keyword,
+			CompanyID:  input.Company,
 			Region:     input.Region,
 			Today:      time.Now(),
 		})

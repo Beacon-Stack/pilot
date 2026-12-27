@@ -626,6 +626,13 @@ func (c *Client) GetPersonTVCredits(ctx context.Context, personID int, personTyp
 	return items, nil
 }
 
+// Get performs a GET against the TMDB API and decodes the JSON body into
+// dst, with this client's key, rate limit and cache. It is what the shared
+// Discover lookups (pulse/pkg/tmdbsuggest) call.
+func (c *Client) Get(ctx context.Context, path string, params url.Values, dst any) error {
+	return c.get(ctx, path, params, dst)
+}
+
 // get performs a GET against the TMDB API, decodes the JSON body into dst,
 // and returns a structured error on non-200 responses.
 func (c *Client) get(ctx context.Context, path string, params url.Values, dst any) error {

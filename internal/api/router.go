@@ -18,6 +18,7 @@ import (
 	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/beacon-stack/pulse/pkg/notify"
 	"github.com/beacon-stack/pulse/pkg/notify/notifyapi"
+	"github.com/beacon-stack/pulse/pkg/tmdbsuggest"
 
 	"github.com/beacon-stack/pilot/internal/api/middleware"
 	v1 "github.com/beacon-stack/pilot/internal/api/v1"
@@ -76,6 +77,7 @@ type RouterConfig struct {
 	DockerLogs             *beaconlog.DockerLogsReader
 	Queries                db.Querier
 	ShowService            *show.Service
+	TMDB                   tmdbsuggest.Getter    // for Discover's search suggestions; nil without a TMDB key
 	Availability           *availability.Service // nil: series carry no availability
 	QualityService         *quality.Service
 	LibraryService         *library.Service
@@ -208,7 +210,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		} else {
 			v1.RegisterSeriesRoutes(humaAPI, cfg.ShowService, nil)
 		}
-		v1.RegisterDiscoverRoutes(humaAPI, cfg.ShowService)
+		v1.RegisterDiscoverRoutes(humaAPI, cfg.ShowService, cfg.TMDB)
 		v1.RegisterPeopleRoutes(humaAPI, cfg.ShowService)
 		v1.RegisterEpisodeFileRoutes(humaAPI, cfg.ShowService, cfg.MediaManagementService)
 	}

@@ -48,6 +48,7 @@ import (
 	"github.com/beacon-stack/pulse/pkg/log/plugins/file"
 	"github.com/beacon-stack/pulse/pkg/log/plugins/loki"
 	"github.com/beacon-stack/pulse/pkg/notify"
+	"github.com/beacon-stack/pulse/pkg/tmdbsuggest"
 
 	"github.com/beacon-stack/pilot/internal/api"
 	apiv1 "github.com/beacon-stack/pilot/internal/api/v1"
@@ -300,8 +301,10 @@ func run() error {
 			"hint", "set one in Settings \u2192 Providers or rebuild the image with TMDB_API_KEY")
 	}
 	var showMeta show.MetadataProvider
+	var suggestTMDB tmdbsuggest.Getter
 	if tmdbClient != nil {
 		showMeta = tmdbClient
+		suggestTMDB = tmdbClient
 	}
 
 	// Anime-Lists XML lookup — auto-flags Japanese animation series and
@@ -487,6 +490,7 @@ func run() error {
 		DockerLogs:             dockerLogs,
 		Queries:                queries,
 		ShowService:            showSvc,
+		TMDB:                   suggestTMDB,
 		QualityService:         qualitySvc,
 		LibraryService:         librarySvc,
 		IndexerService:         indexerSvc,
