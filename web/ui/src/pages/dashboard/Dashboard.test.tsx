@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -104,7 +104,11 @@ describe("Series page bulk editing", () => {
 });
 
 describe("Series page search and filters", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    // The sort order is kept in the browser; don't hand it to the next test.
+    localStorage.clear();
+  });
 
   // The titles on the page, in the order shown.
   const shown = () => screen.getAllByRole("img").map((img) => img.getAttribute("alt"));
@@ -153,8 +157,26 @@ describe("Series page search and filters", () => {
 
     await user.selectOptions(screen.getByLabelText("Sort by"), "year");
     expect(shown()).toEqual(["Cosmos", "Amélie Street", "The Bridge"]);
+    // Date added starts with the newest, and the button says which way.
     await user.selectOptions(screen.getByLabelText("Sort by"), "added_at");
-    await user.click(screen.getByTitle(/Ascending/));
+    expect(shown()).toEqual(["Amélie Street", "Cosmos", "The Bridge"]);
+    await user.click(screen.getByRole("button", { name: /Sort direction: Newest added first/ }));
+    expect(shown()).toEqual(["The Bridge", "Cosmos", "Amélie Street"]);
+    expect(screen.getByRole("button", { name: /Sort direction: Oldest added first/ })).toHaveTextContent("Oldest");
+  });
+
+  it("keeps the sort order across a reload", async () => {
+    renderPage(library);
+    const user = userEvent.setup();
+    await screen.findByText("Cosmos");
+    await user.selectOptions(screen.getByLabelText("Sort by"), "added_at");
+    expect(shown()).toEqual(["Amélie Street", "Cosmos", "The Bridge"]);
+
+    // A reload: the page is thrown away and built again from nothing.
+    cleanup();
+    renderPage(library);
+    await screen.findByText("Cosmos");
+    expect(screen.getByLabelText("Sort by")).toHaveValue("added_at");
     expect(shown()).toEqual(["Amélie Street", "Cosmos", "The Bridge"]);
   });
 
