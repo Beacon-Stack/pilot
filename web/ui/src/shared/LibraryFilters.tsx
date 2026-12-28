@@ -1,4 +1,5 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useState } from "react";
+import type { CSSProperties, Dispatch, ReactNode, SetStateAction } from "react";
 
 // Searching, filtering and sorting the library page in Pilot and Prism:
 // the bar of controls, what they are set to, and the rule that narrows
@@ -29,6 +30,62 @@ export const DEFAULT_LIBRARY_FILTERS: LibraryFilterState = {
   sortField: "title",
   sortDir: "asc",
 };
+
+// The direction a field starts in when it is chosen: titles from A,
+// years from the earliest, but the newest additions first, since those
+// are what someone sorting by date added is looking for.
+function defaultSortDir(field: LibrarySortField): LibrarySortDir {
+  return field === "added_at" ? "desc" : "asc";
+}
+
+// What the direction button shows for each field, and what it says on
+// hover. "A→Z" means nothing for a date.
+const SORT_DIR_LABELS: Record<LibrarySortField, Record<LibrarySortDir, { short: string; long: string }>> = {
+  title: {
+    asc: { short: "A→Z", long: "A to Z" },
+    desc: { short: "Z→A", long: "Z to A" },
+  },
+  year: {
+    asc: { short: "Oldest", long: "Oldest first" },
+    desc: { short: "Newest", long: "Newest first" },
+  },
+  added_at: {
+    asc: { short: "Oldest", long: "Oldest added first" },
+    desc: { short: "Newest", long: "Newest added first" },
+  },
+};
+
+// Where the browser keeps the chosen sort order.
+const SORT_STORAGE_KEY = "library-sort";
+
+// storedSort reads back the sort order saved by an earlier visit. Anything
+// missing or unrecognised gives nothing, and the defaults stand.
+function storedSort(): Pick<LibraryFilterState, "sortField" | "sortDir"> | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SORT_STORAGE_KEY) ?? "null");
+    if (!saved || !(saved.sortField in SORT_DIR_LABELS)) return null;
+    if (saved.sortDir !== "asc" && saved.sortDir !== "desc") return null;
+    return { sortField: saved.sortField, sortDir: saved.sortDir };
+  } catch {
+    return null; // storage is off, or holds something that isn't ours
+  }
+}
+
+// useLibraryFilters holds the library page's settings. The sort order is
+// remembered in the browser, so it is still there after a reload or a
+// visit to another page; the search and filters start empty each time.
+export function useLibraryFilters(): [LibraryFilterState, Dispatch<SetStateAction<LibraryFilterState>>] {
+  const [state, setState] = useState<LibraryFilterState>(() => ({ ...DEFAULT_LIBRARY_FILTERS, ...storedSort() }));
+  const { sortField, sortDir } = state;
+  useEffect(() => {
+    try {
+      localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify({ sortField, sortDir }));
+    } catch {
+      // Storage is off or full: the sort still works, it just isn't kept.
+    }
+  }, [sortField, sortDir]);
+  return [state, setState];
+}
 
 // hasLibraryFilters says whether anything is narrowing the list. The sort
 // order doesn't count: it hides nothing.
@@ -93,10 +150,20 @@ export function filterLibrary<T extends LibraryEntry>(
     let cmp = 0;
     if (state.sortField === "title") cmp = title(a).localeCompare(title(b));
     else if (state.sortField === "year") cmp = (a.year || 0) - (b.year || 0);
-    else cmp = a.added_at.localeCompare(b.added_at);
+    else cmp = addedTime(a) - addedTime(b);
+    // Entries that tie keep a steady order whichever way round the sort is.
+    if (cmp === 0) return title(a).localeCompare(title(b));
     return state.sortDir === "asc" ? cmp : -cmp;
   });
   return result;
+}
+
+// addedTime reads an entry's added date as a moment, so two dates written
+// differently (with or without fractions of a second, or an offset) still
+// compare right. An entry with no readable date sorts as the oldest.
+function addedTime(entry: LibraryEntry): number {
+  const time = Date.parse(entry.added_at);
+  return Number.isNaN(time) ? 0 : time;
 }
 
 const control: CSSProperties = {
@@ -126,7 +193,7 @@ interface LibraryFilterBarProps {
 
 export function LibraryFilterBar({ state, onChange, statuses = [], libraries = [], onDisk = false, children }: LibraryFilterBarProps) {
   const set = (change: Partial<LibraryFilterState>) => onChange({ ...state, ...change });
-  const ascending = state.sortDir === "asc";
+  const direction = SORT_DIR_LABELS[state.sortField][state.sortDir];
 
   return (
     <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 20, alignItems: "center" }}>
@@ -190,7 +257,10 @@ export function LibraryFilterBar({ state, onChange, statuses = [], libraries = [
       <select
         aria-label="Sort by"
         value={state.sortField}
-        onChange={(e) => set({ sortField: e.currentTarget.value as LibrarySortField })}
+        onChange={(e) => {
+          const sortField = e.currentTarget.value as LibrarySortField;
+          set({ sortField, sortDir: defaultSortDir(sortField) });
+        }}
         style={select}
       >
         <option value="title">Title</option>
@@ -199,8 +269,9 @@ export function LibraryFilterBar({ state, onChange, statuses = [], libraries = [
       </select>
 
       <button
-        onClick={() => set({ sortDir: ascending ? "desc" : "asc" })}
-        title={ascending ? "Ascending — click to flip" : "Descending — click to flip"}
+        onClick={() => set({ sortDir: state.sortDir === "asc" ? "desc" : "asc" })}
+        aria-label={`Sort direction: ${direction.long}`}
+        title={`${direction.long} — click to flip`}
         style={{
           ...select,
           padding: "7px 10px",
@@ -209,7 +280,7 @@ export function LibraryFilterBar({ state, onChange, statuses = [], libraries = [
           color: "var(--color-text-secondary)",
         }}
       >
-        {ascending ? "A→Z" : "Z→A"}
+        {direction.short}
       </button>
 
       {children}

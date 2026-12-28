@@ -17,7 +17,7 @@ import {
   LibraryFilterBar,
   filterLibrary,
   hasLibraryFilters,
-  type LibraryFilterState,
+  useLibraryFilters,
 } from "@beacon-shared/LibraryFilters";
 
 function SeriesCard({
@@ -236,7 +236,7 @@ export default function Dashboard() {
   const { data: storStats } = useStorageStats();
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [filters, setFilters] = useState<LibraryFilterState>(DEFAULT_LIBRARY_FILTERS);
+  const [filters, setFilters] = useLibraryFilters();
   const { data: libraries } = useLibraries();
 
   function toggle(id: string) {
