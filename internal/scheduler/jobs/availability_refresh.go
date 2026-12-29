@@ -19,6 +19,7 @@ func AvailabilityRefresh(svc *availability.Service, logger *slog.Logger) schedul
 		Interval: 3 * time.Minute,
 		Fn: func(ctx context.Context) {
 			if err := svc.Refresh(ctx); err != nil {
+				scheduler.Fail(ctx)
 				logger.Warn("task failed", "task", "availability_refresh", "error", err)
 			}
 		},

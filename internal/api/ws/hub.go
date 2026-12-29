@@ -37,6 +37,13 @@ func NewHub(logger *slog.Logger) *Hub {
 	}
 }
 
+// Clients is how many browsers are connected.
+func (h *Hub) Clients() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.clients)
+}
+
 // HandleEvent implements events.Handler. It marshals the event to JSON and
 // delivers it to every connected client. Slow clients are dropped (non-blocking
 // send) to prevent one lagging browser from stalling all others.

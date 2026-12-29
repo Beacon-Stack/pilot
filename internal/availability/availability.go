@@ -132,6 +132,7 @@ type Service struct {
 	logger   *slog.Logger
 	now      func() time.Time
 	display  *DisplaySettings // nil: defaults
+	metrics  *refreshMetrics  // nil until Instrument
 
 	mu      sync.RWMutex
 	byTMDB  map[int]episodeSet
@@ -167,9 +168,17 @@ func (s *Service) countSpecials(ctx context.Context) bool {
 // reached its last known contents are kept: a server that is down for a
 // minute shouldn't turn the whole library back to "downloaded".
 func (s *Service) Refresh(ctx context.Context) error {
+	servers, episodes, err := s.refresh(ctx)
+	s.metrics.refreshed(servers, episodes, err)
+	return err
+}
+
+// refresh does the work of Refresh, and says how many servers were read
+// and how many episodes they listed.
+func (s *Service) refresh(ctx context.Context) (servers, episodes int, err error) {
 	listers, err := s.servers.ShowListers(ctx)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	byTMDB := make(map[int]episodeSet)
 	byTVDB := make(map[int]episodeSet)
@@ -177,9 +186,10 @@ func (s *Service) Refresh(ctx context.Context) error {
 	for _, l := range listers {
 		items, err := l.ListShowItems(ctx)
 		if err != nil {
-			return err
+			return 0, 0, err
 		}
 		for _, it := range items {
+			episodes += len(it.Episodes)
 			// The same show on two servers, or split across two
 			// libraries, shares one set.
 			var set episodeSet
@@ -209,7 +219,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 	s.mu.Lock()
 	s.byTMDB, s.byTVDB, s.byTitle = byTMDB, byTVDB, byTitle
 	s.mu.Unlock()
-	return nil
+	return len(listers), episodes, nil
 }
 
 // held returns the episodes a media server holds for a series, or nil.

@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // Capability is what a subtitle service declares in Pulse.
@@ -76,6 +78,8 @@ type Client struct {
 	cached   Endpoint
 	cachedOK bool
 	cachedAt time.Time
+
+	calls *prometheus.CounterVec // nil until Instrument
 
 	// wg counts calls in flight, so tests can wait for them.
 	wg sync.WaitGroup
@@ -191,9 +195,11 @@ func (c *Client) background(what, subject string, call func(ctx context.Context,
 			return // no subtitle service in this stack
 		}
 		if err := call(ctx, ep); err != nil {
+			c.count("failed")
 			c.logger.Warn("subtitles: Morse call failed", "doing", what, "for", subject, "error", err)
 			return
 		}
+		c.count("ok")
 		c.logger.Info("subtitles: told Morse", "did", what, "for", subject)
 	}()
 }

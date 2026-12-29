@@ -76,6 +76,7 @@ func (s *Service) CreateGrab(ctx context.Context, req GrabRequest) (db.GrabHisto
 	if err != nil {
 		return db.GrabHistory{}, fmt.Errorf("recording grab history: %w", err)
 	}
+	s.metrics.grabbed(source, req.Release.Protocol)
 
 	if s.bus != nil {
 		s.bus.Publish(ctx, events.Event{

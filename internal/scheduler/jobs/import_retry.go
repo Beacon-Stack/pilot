@@ -25,6 +25,7 @@ func ImportRetry(svc *importer.Service, logger *slog.Logger) scheduler.Job {
 			start := time.Now()
 			res, err := svc.RetryFailedImports(ctx, time.Now().UTC())
 			if err != nil {
+				scheduler.Fail(ctx)
 				logger.Warn("task failed",
 					"task", "import_retry",
 					"error", err,

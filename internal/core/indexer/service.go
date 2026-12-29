@@ -63,6 +63,7 @@ type Service struct {
 	health indexerHealth // recent outcomes per indexer; see struggleTimeout
 	// healthSaveMu serializes saveHealth.
 	healthSaveMu sync.Mutex
+	metrics      *searchMetrics // nil until Instrument
 }
 
 // NewService creates a new Service. A nil logger falls back to slog.Default()

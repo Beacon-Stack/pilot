@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/beacon-stack/pulse/pkg/sdk"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/beacon-stack/pilot/internal/config"
 	"github.com/beacon-stack/pilot/internal/version"
@@ -19,6 +20,7 @@ import (
 type Integration struct {
 	Client *sdk.Client
 	logger *slog.Logger
+	syncs  *prometheus.CounterVec // nil until Instrument
 }
 
 // New creates and registers with Pulse. Returns nil (not an error)

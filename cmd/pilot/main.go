@@ -47,6 +47,7 @@ import (
 	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/beacon-stack/pulse/pkg/log/plugins/file"
 	"github.com/beacon-stack/pulse/pkg/log/plugins/loki"
+	"github.com/beacon-stack/pulse/pkg/metrics"
 	"github.com/beacon-stack/pulse/pkg/notify"
 	"github.com/beacon-stack/pulse/pkg/tmdbsuggest"
 
@@ -54,6 +55,7 @@ import (
 	apiv1 "github.com/beacon-stack/pilot/internal/api/v1"
 	"github.com/beacon-stack/pilot/internal/api/ws"
 	"github.com/beacon-stack/pilot/internal/appinfo"
+	"github.com/beacon-stack/pilot/internal/appmetrics"
 	"github.com/beacon-stack/pilot/internal/availability"
 	"github.com/beacon-stack/pilot/internal/config"
 	"github.com/beacon-stack/pilot/internal/core/activity"
@@ -86,6 +88,7 @@ import (
 	dbgen "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/events"
 	"github.com/beacon-stack/pilot/internal/metadata/animelist"
+	"github.com/beacon-stack/pilot/internal/metadata/apimetrics"
 	"github.com/beacon-stack/pilot/internal/metadata/tmdbtv"
 	"github.com/beacon-stack/pilot/internal/notifications"
 	pulseint "github.com/beacon-stack/pilot/internal/pulse"
@@ -128,6 +131,10 @@ func run() error {
 		Level:   cfg.Log.Level,
 		Format:  cfg.Log.Format,
 	})
+	// What /metrics serves. The logger is wrapped first, so every line
+	// written from here on is counted by level.
+	appMetrics := metrics.New(metrics.Options{App: "pilot", Version: version.Version, BuildTime: version.BuildTime})
+	logger = appMetrics.WrapLogger(logger)
 	slog.SetDefault(logger)
 	defer logSystem.Close(context.Background())
 
@@ -272,6 +279,9 @@ func run() error {
 
 	// Event bus
 	bus := events.New(logger)
+	appmetrics.CountEvents(bus, appMetrics.Registerer())
+	appMetrics.DB(database.SQL, "main")
+	metadataMetrics := apimetrics.New(appMetrics.Registerer())
 
 	// Services
 	queries := dbgen.New(database.SQL)
@@ -295,6 +305,7 @@ func run() error {
 	var tmdbClient *tmdbtv.Client
 	if effectiveTMDBKey != "" {
 		tmdbClient = tmdbtv.New(effectiveTMDBKey, logger)
+		tmdbClient.Instrument(metadataMetrics.For("tmdb"))
 		logger.Info("TMDB metadata client configured", "source", source)
 	} else {
 		logger.Warn("TMDB metadata client disabled — no baked default and no Settings override",
@@ -327,6 +338,7 @@ func run() error {
 
 	indexerRL := ratelimit.New()
 	indexerSvc := indexer.NewService(queries, registry.Default, bus, indexerRL, logger)
+	indexerSvc.Instrument(appMetrics.Registerer())
 	// Which indexers keep missing, as of the last run, so the first
 	// searches after a restart don't wait the full timeout on them.
 	if err := indexerSvc.LoadHealth(context.Background()); err != nil {
@@ -334,6 +346,7 @@ func run() error {
 	}
 
 	downloaderSvc := downloader.NewService(queries, registry.Default, bus)
+	downloaderSvc.Instrument(appMetrics.Registerer())
 	mediaServerSvc := mediaserver.NewService(queries, registry.Default)
 	blocklistSvc := blocklist.NewService(queries)
 	mediaManagementSvc := mediamanagement.NewService(queries)
@@ -369,8 +382,10 @@ func run() error {
 	remotePathSvc := remotepath.NewService(queries)
 	queueSvc.SetPathMapper(remotePathSvc)
 	stallWatcher := stallwatcher.NewService(queries, blocklistSvc, downloaderSvc, bus, logger)
+	stallWatcher.Instrument(appMetrics.Registerer())
 
 	importerSvc := importer.NewService(queries, bus, logger, mediaManagementSvc, animeListSvc, blocklistSvc)
+	importerSvc.Instrument(appMetrics.Registerer())
 	importerSvc.Subscribe()
 
 	activitySvc := activity.NewService(queries, logger)
@@ -381,9 +396,11 @@ func run() error {
 	var traktClient *trakt.Client
 	if !cfg.Trakt.ClientID.IsEmpty() {
 		traktClient = trakt.New(cfg.Trakt.ClientID.Value(), logger)
+		traktClient.Instrument(metadataMetrics.For("trakt"))
 	}
 
 	importListSvc := importlist.NewService(queries, registry.Default, showSvc, tmdbClient, traktClient, logger)
+	importListSvc.Instrument(appMetrics.Registerer())
 
 	sonarrImportSvc := sonarrimport.NewService(showSvc, qualitySvc, librarySvc, indexerSvc, downloaderSvc)
 
@@ -399,6 +416,7 @@ func run() error {
 	sched := scheduler.New(logger)
 	sched.Add(jobs.QueuePoll(queueSvc, 30*time.Second, logger))
 	availabilitySvc := availability.NewService(mediaServerSvc, queueSvc, showSvc, logger)
+	availabilitySvc.Instrument(appMetrics.Registerer())
 	availabilitySvc.UseDisplaySettings(availability.NewDisplaySettings(queries))
 	sched.Add(jobs.AvailabilityRefresh(availabilitySvc, logger))
 	go func() {
@@ -425,6 +443,7 @@ func run() error {
 	}
 	sched.Add(jobs.HealthCheck(healthSvc))
 	sched.Add(jobs.RecycleBinCleanup(recycleSvc, logger))
+	sched.Instrument(appMetrics.Registerer())
 
 	// Pulse integration (optional)
 	pulseIntegration, err := pulseint.New(cfg.Pulse, cfg.Server.Host, cfg.Server.Port, cfg.Auth.APIKey.Value(), logger)
@@ -433,6 +452,7 @@ func run() error {
 	}
 	if pulseIntegration != nil {
 		defer pulseIntegration.Close()
+		pulseIntegration.Instrument(appMetrics.Registerer())
 	}
 
 	// Subtitles: Morse, when the Pulse this app is connected to has one.
@@ -449,6 +469,7 @@ func run() error {
 			}
 			return subtitles.Endpoint{}, false, nil
 		}, nil, logger)
+		subs.Instrument(appMetrics.Registerer())
 		importerSvc.SetSubtitles(subs)
 		showSvc.SetSubtitles(subs)
 	}
@@ -470,9 +491,24 @@ func run() error {
 		os.Exit(1)
 	}
 
+	notifyOutbox.Instrument(appMetrics.Registerer())
+
+	appmetrics.Register(appMetrics, appmetrics.Deps{
+		DB:              database.SQL,
+		Queries:         queries,
+		Profiles:        qualitySvc,
+		Queue:           queueSvc,
+		Indexers:        indexerSvc,
+		Health:          healthSvc,
+		Backups:         backupSvc,
+		WSClients:       wsHub.Clients,
+		AnimeListLoaded: animeListSvc.LastLoaded,
+	})
+
 	// HTTP router
 	startTime := time.Now()
 	router := api.NewRouter(api.RouterConfig{
+		Metrics:                appMetrics,
 		Auth:                   cfg.Auth.APIKey,
 		Gate:                   gate,
 		AllowedHosts:           cfg.Server.AllowedHosts,

@@ -72,6 +72,7 @@ type Service struct {
 
 	startedAt time.Time
 	interval  time.Duration
+	metrics   *stallMetrics // nil until Instrument
 }
 
 // NewService constructs a stallwatcher Service. Call Run in a goroutine.
@@ -133,6 +134,7 @@ func (s *Service) Tick(ctx context.Context) error {
 	if err != nil {
 		if errors.Is(err, errNoHaulConfigured) {
 			// No haul client means nothing for us to watch. Not an error.
+			s.metrics.unwatched()
 			return nil
 		}
 		return fmt.Errorf("resolving haul client: %w", err)
@@ -144,6 +146,7 @@ func (s *Service) Tick(ctx context.Context) error {
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	stalled, err := client.ListStalled(reqCtx)
+	s.metrics.polled(len(stalled), err)
 	if err != nil {
 		return fmt.Errorf("haul list stalled: %w", err)
 	}
@@ -203,6 +206,7 @@ func (s *Service) sweepStaleGrabs(ctx context.Context) error {
 				"grab_id", g.ID, "error", err)
 			continue
 		}
+		s.metrics.expiredGrab()
 		s.logger.Info("stallwatcher: expired stuck-active grab",
 			"grab_id", g.ID,
 			"release_title", g.ReleaseTitle,
@@ -282,6 +286,8 @@ func (s *Service) handleStall(ctx context.Context, st haul.StalledTorrent, inGra
 		return fmt.Errorf("updating grab status: %w", err)
 	}
 
+	s.metrics.blocklisted(reason)
+
 	// Publish a bus event so the WS layer can toast the UI.
 	s.bus.Publish(ctx, events.Event{
 		Type: events.TypeGrabStalled,
@@ -329,6 +335,7 @@ func (s *Service) handleStall(ctx context.Context, st haul.StalledTorrent, inGra
 		if grab.SeasonNumber != nil {
 			data["season"] = *grab.SeasonNumber
 		}
+		s.metrics.researched()
 		s.bus.Publish(ctx, events.Event{Type: events.TypeAutoSearchRetry, ShowID: grab.SeriesID, Data: data})
 	}
 

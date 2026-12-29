@@ -43,6 +43,7 @@ func DownloadCleanup(q db.Querier, dlSvc *downloader.Service, blocklistSvc *bloc
 			start := time.Now()
 			removed, err := runDownloadCleanup(ctx, q, dlSvc, blocklistSvc, logger)
 			if err != nil {
+				scheduler.Fail(ctx)
 				logger.Warn("task failed",
 					"task", "download_cleanup",
 					"error", err,

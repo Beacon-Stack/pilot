@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/beacon-stack/pilot/internal/core/dbutil"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
@@ -56,7 +57,8 @@ type Service struct {
 	q     db.Querier
 	reg   *registry.Registry
 	bus   *events.Bus
-	cache sync.Map // config ID → plugin.DownloadClient
+	cache sync.Map               // config ID → plugin.DownloadClient
+	adds  *prometheus.CounterVec // nil until Instrument
 }
 
 // NewService creates a new Service.
@@ -241,6 +243,7 @@ func (s *Service) Add(ctx context.Context, r plugin.Release, allowedIDs []string
 		}
 
 		itemID, err := client.Add(ctx, r)
+		s.countAdd(cfg.ID, err)
 		if err != nil {
 			return "", "", fmt.Errorf("adding release to %q (%s): %w", cfg.Name, cfg.Kind, err)
 		}

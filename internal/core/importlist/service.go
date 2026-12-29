@@ -88,6 +88,7 @@ type Service struct {
 	traktClient *trakt.Client
 	logger      *slog.Logger
 	syncMu      sync.Mutex
+	metrics     *listMetrics // nil until Instrument
 }
 
 // NewService creates a new import list Service.
@@ -377,12 +378,14 @@ func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 
 		pl, plErr := s.reg.NewImportList(cfg.Kind, cfg.Settings)
 		if plErr != nil {
+			s.metrics.synced(cfg.ID, plErr)
 			result.Errors = append(result.Errors, fmt.Sprintf("list %q: %v", cfg.Name, plErr))
 			continue
 		}
 		s.injectClients(pl)
 
 		items, fetchErr := pl.Fetch(ctx)
+		s.metrics.synced(cfg.ID, fetchErr)
 		if fetchErr != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("list %q fetch: %v", cfg.Name, fetchErr))
 			continue
@@ -423,10 +426,12 @@ func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 					result.SeriesSkipped++
 					continue
 				}
+				s.metrics.seriesAdded(addErr)
 				result.Errors = append(result.Errors, fmt.Sprintf("add %q (tmdb:%d): %v", item.Title, item.TMDbID, addErr))
 				continue
 			}
 
+			s.metrics.seriesAdded(nil)
 			result.SeriesAdded++
 			existingSet[tmdbID] = true
 

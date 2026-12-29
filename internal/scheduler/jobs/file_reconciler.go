@@ -56,6 +56,7 @@ func FileExistenceReconciler(q db.Querier, bus *events.Bus, logger *slog.Logger)
 			start := time.Now()
 			missing, completedRetry, err := runFileExistenceReconciler(ctx, q, bus, logger, time.Now().UTC())
 			if err != nil {
+				scheduler.Fail(ctx)
 				logger.Warn("task failed",
 					"task", "file_existence_reconciler",
 					"error", err,
