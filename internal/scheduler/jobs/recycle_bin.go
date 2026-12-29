@@ -17,6 +17,7 @@ func RecycleBinCleanup(svc *recyclebin.Service, logger *slog.Logger) scheduler.J
 		Interval: 24 * time.Hour,
 		Fn: func(ctx context.Context) {
 			if _, err := svc.Cleanup(ctx); err != nil {
+				scheduler.Fail(ctx)
 				logger.Warn("recycle bin cleanup failed", "error", err)
 			}
 		},

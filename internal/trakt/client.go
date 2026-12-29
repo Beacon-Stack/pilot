@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/beacon-stack/pilot/internal/metadata/apimetrics"
 	"github.com/beacon-stack/pilot/internal/safedialer"
 )
 
@@ -26,7 +27,12 @@ type Client struct {
 	baseURL  string // overridable in tests; defaults to baseURL constant
 	http     *http.Client
 	logger   *slog.Logger
+	metrics  *apimetrics.Provider // nil until Instrument
 }
+
+// Instrument counts the client's requests with p. Call it before the
+// client is used.
+func (c *Client) Instrument(p *apimetrics.Provider) { c.metrics = p }
 
 // New creates a new Trakt client. clientID is the Trakt API key
 // (obtained from trakt.tv/oauth/applications). logger may be nil.
@@ -113,7 +119,7 @@ func (c *Client) GetCustomListShows(ctx context.Context, username, listSlug stri
 	return shows, nil
 }
 
-func (c *Client) get(ctx context.Context, path string, dst any) error {
+func (c *Client) get(ctx context.Context, path string, dst any) (err error) {
 	reqURL := c.baseURL + path
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
@@ -129,11 +135,15 @@ func (c *Client) get(ctx context.Context, path string, dst any) error {
 		slog.String("path", path),
 	)
 
+	started, status := time.Now(), 0
+	defer func() { c.metrics.Done(ctx, time.Since(started), status, err) }()
+
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("executing request: %w", err)
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("http %d", resp.StatusCode)

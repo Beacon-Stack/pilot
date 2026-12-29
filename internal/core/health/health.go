@@ -51,6 +51,15 @@ type Report struct {
 	Issues []Issue
 	// ConnectivityCheckedAt is when clients and indexers were last tested.
 	ConnectivityCheckedAt time.Time
+	// Targets is how each enabled client and indexer did in that test.
+	Targets []Target
+}
+
+// Target is one download client or indexer that was tested.
+type Target struct {
+	Source    string // SourceDownloadClient or SourceIndexer
+	ID        string
+	Reachable bool
 }
 
 // Lister is the part of the downloader and indexer services health uses.
@@ -72,6 +81,7 @@ type Service struct {
 
 	mu        sync.Mutex
 	conn      []Issue
+	targets   []Target
 	checkedAt time.Time
 	running   chan struct{} // closed when the running check ends; nil when idle
 }
@@ -90,14 +100,21 @@ func (s *Service) Report(ctx context.Context) Report {
 	if never {
 		s.CheckConnectivity(ctx)
 	}
+	return s.Latest(ctx)
+}
+
+// Latest is Report without the first connectivity check: when none has
+// run yet, ConnectivityCheckedAt is zero.
+func (s *Service) Latest(ctx context.Context) Report {
 	s.mu.Lock()
 	conn := append([]Issue(nil), s.conn...)
+	targets := append([]Target(nil), s.targets...)
 	at := s.checkedAt
 	s.mu.Unlock()
 
 	issues := append(s.libraryIssues(ctx), conn...)
 	sortIssues(issues)
-	return Report{Issues: issues, ConnectivityCheckedAt: at}
+	return Report{Issues: issues, ConnectivityCheckedAt: at, Targets: targets}
 }
 
 // CheckConnectivity tests every enabled download client and indexer and
@@ -117,16 +134,16 @@ func (s *Service) CheckConnectivity(ctx context.Context) {
 	s.running = done
 	s.mu.Unlock()
 
-	var issues []Issue
-	issues = append(issues, checkAll(ctx, s.clients, SourceDownloadClient, "download client",
+	clientIssues, targets := checkAll(ctx, s.clients, SourceDownloadClient, "download client",
 		func(c downloader.Config) (string, string, bool) { return c.ID, c.Name, c.Enabled },
-		"No download client is enabled, so nothing can be downloaded.")...)
-	issues = append(issues, checkAll(ctx, s.indexers, SourceIndexer, "indexer",
+		"No download client is enabled, so nothing can be downloaded.")
+	indexerIssues, indexers := checkAll(ctx, s.indexers, SourceIndexer, "indexer",
 		func(c indexer.Config) (string, string, bool) { return c.ID, c.Name, c.Enabled },
-		"No indexer is enabled, so Pilot can't find releases.")...)
+		"No indexer is enabled, so Pilot can't find releases.")
 
 	s.mu.Lock()
-	s.conn = issues
+	s.conn = append(clientIssues, indexerIssues...)
+	s.targets = append(targets, indexers...)
 	s.checkedAt = s.now()
 	s.running = nil
 	s.mu.Unlock()
@@ -136,13 +153,13 @@ func (s *Service) CheckConnectivity(ctx context.Context) {
 // checkAll lists the configs, reports none enabled, and tests the
 // enabled ones in parallel.
 func checkAll[T any](ctx context.Context, l Lister[T], source, noun string,
-	ident func(T) (id, name string, enabled bool), noneMsg string) []Issue {
+	ident func(T) (id, name string, enabled bool), noneMsg string) ([]Issue, []Target) {
 	if l == nil {
-		return nil
+		return nil, nil
 	}
 	cfgs, err := l.List(ctx)
 	if err != nil {
-		return []Issue{{Source: source, Level: LevelError, Message: fmt.Sprintf("Could not list %ss: %v", noun, err)}}
+		return []Issue{{Source: source, Level: LevelError, Message: fmt.Sprintf("Could not list %ss: %v", noun, err)}}, nil
 	}
 	type target struct{ id, name string }
 	var enabled []target
@@ -152,7 +169,7 @@ func checkAll[T any](ctx context.Context, l Lister[T], source, noun string,
 		}
 	}
 	if len(enabled) == 0 {
-		return []Issue{{Source: source, Level: LevelError, Message: noneMsg}}
+		return []Issue{{Source: source, Level: LevelError, Message: noneMsg}}, nil
 	}
 
 	failed := make([]string, len(enabled))
@@ -172,7 +189,9 @@ func checkAll[T any](ctx context.Context, l Lister[T], source, noun string,
 
 	var issues []Issue
 	nFailed := 0
-	for _, msg := range failed {
+	targets := make([]Target, 0, len(enabled))
+	for i, msg := range failed {
+		targets = append(targets, Target{Source: source, ID: enabled[i].id, Reachable: msg == ""})
 		if msg != "" {
 			nFailed++
 			issues = append(issues, Issue{Source: source, Level: LevelWarning, Message: msg})
@@ -184,7 +203,7 @@ func checkAll[T any](ctx context.Context, l Lister[T], source, noun string,
 			issues[i].Level = LevelError
 		}
 	}
-	return issues
+	return issues, targets
 }
 
 // libraryIssues checks every library's root folder and free space.

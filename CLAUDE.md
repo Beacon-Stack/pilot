@@ -47,3 +47,25 @@ or from everyone.
   `/api/v1/auth/*` routes and the static UI.
 - Add any new protected surface (binary endpoint, hook, stream) to
   `protectedEndpoints` in `internal/api/router_auth_test.go`.
+
+## Metrics
+
+`GET /metrics` serves Pilot's figures for Prometheus, behind the same
+access rules as the API. The shared ones (`beacon_*`, `go_*`,
+`process_*`) come from `pkg/metrics` in the Pulse module; Pilot's own are
+named `pilot_*`.
+
+- Figures counted from the database or read from a service at scrape time
+  live in `internal/appmetrics`.
+- Counters that go up as things happen live beside the code that does
+  them, in that package's `metrics.go`, and are switched on by its
+  `Instrument` method. Without `Instrument` the package works uncounted.
+- A scheduled job calls `scheduler.Fail(ctx)` where it logs that its run
+  failed; otherwise the run counts as good.
+- A count of rows that can be deleted or pruned is a gauge, not a counter.
+- The database has one connection: finish one query before starting the
+  next, or the scrape hangs.
+- Label values come from a small fixed set. Never use a title, path,
+  release name, query, user or URL. Label by id where there are only a few
+  (indexers, libraries, download clients), and name them in one `_info`
+  metric. No secrets or addresses anywhere.

@@ -345,6 +345,7 @@ func (s *Service) searchOne(ctx context.Context, cfg Config, idx plugin.Indexer,
 	started := time.Now()
 	releases, err := idx.Search(sctx, q)
 	elapsed := time.Since(started)
+	s.metrics.request(ctx, cfg.ID, "search", elapsed, len(releases), err)
 	// A search the caller ended (modal closed, request budget spent) says
 	// nothing about this indexer; anything else does.
 	if ctx.Err() == nil {
@@ -434,7 +435,9 @@ func (s *Service) GetRecent(ctx context.Context) ([]SearchResult, error) {
 				resultsCh <- indexerResult{indexerID: cfg.ID, indexerName: cfg.Name, err: err}
 				return
 			}
+			started := time.Now()
 			releases, err := idx.GetRecent(sctx)
+			s.metrics.request(ctx, cfg.ID, "rss", time.Since(started), len(releases), err)
 			// A deadline hit is almost always a Cloudflare-walled indexer
 			// mid-solve: Pulse keeps scraping after we hang up and caches
 			// the result, so a retry shortly succeeds instantly. Say that

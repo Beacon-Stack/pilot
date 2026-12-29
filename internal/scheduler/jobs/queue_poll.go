@@ -25,6 +25,7 @@ func QueuePoll(svc *queue.Service, interval time.Duration, logger *slog.Logger) 
 			logger.Debug("task started", "task", "queue_poll")
 			start := time.Now()
 			if err := svc.PollAndUpdate(ctx); err != nil {
+				scheduler.Fail(ctx)
 				logger.Warn("task failed",
 					"task", "queue_poll",
 					"error", err,

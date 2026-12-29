@@ -63,6 +63,7 @@ func LibraryScan(libSvc *library.Service, showSvc *show.Service, um *unmapped.Se
 			start := time.Now()
 
 			if err := runLibraryScan(ctx, libSvc, showSvc, um, q, logger); err != nil {
+				scheduler.Fail(ctx)
 				logger.Warn("task failed",
 					"task", "library_scan",
 					"error", err,

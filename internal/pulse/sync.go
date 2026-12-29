@@ -127,16 +127,16 @@ func (i *Integration) SyncIndexers(ctx context.Context, indexerSvc *indexer.Serv
 // then repeats every interval.
 func (i *Integration) StartSyncLoop(ctx context.Context, indexerSvc *indexer.Service, dlSvc *downloader.Service, qualitySvc *quality.Service, mmSvc *mediamanagement.Service, interval time.Duration) {
 	runOnce := func(prefix string) {
-		if err := i.SyncIndexers(ctx, indexerSvc); err != nil {
+		if err := i.synced("indexers", i.SyncIndexers(ctx, indexerSvc)); err != nil {
 			i.logger.Warn("pulse: "+prefix+" indexer sync failed", "error", err)
 		}
-		if err := i.SyncDownloadClients(ctx, dlSvc); err != nil {
+		if err := i.synced("download_clients", i.SyncDownloadClients(ctx, dlSvc)); err != nil {
 			i.logger.Warn("pulse: "+prefix+" download client sync failed", "error", err)
 		}
-		if err := i.SyncQualityProfiles(ctx, qualitySvc); err != nil {
+		if err := i.synced("quality_profiles", i.SyncQualityProfiles(ctx, qualitySvc)); err != nil {
 			i.logger.Warn("pulse: "+prefix+" quality profile sync failed", "error", err)
 		}
-		if err := i.SyncSharedSettings(ctx, mmSvc); err != nil {
+		if err := i.synced("shared_settings", i.SyncSharedSettings(ctx, mmSvc)); err != nil {
 			i.logger.Warn("pulse: "+prefix+" shared settings sync failed", "error", err)
 		}
 	}

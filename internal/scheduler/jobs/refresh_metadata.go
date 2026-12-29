@@ -22,6 +22,7 @@ func RefreshMetadata(showSvc *show.Service, logger *slog.Logger) scheduler.Job {
 			start := time.Now()
 
 			if err := runRefreshMetadata(ctx, showSvc, logger); err != nil {
+				scheduler.Fail(ctx)
 				logger.Warn("task failed",
 					"task", "refresh_metadata",
 					"error", err,

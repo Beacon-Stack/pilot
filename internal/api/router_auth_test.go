@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/beacon-stack/pulse/pkg/auth"
+	"github.com/beacon-stack/pulse/pkg/metrics"
 
 	"github.com/coder/websocket"
 	_ "modernc.org/sqlite"
@@ -134,6 +135,7 @@ func newTestEnvWith(t *testing.T, apiKey string, settings auth.Settings) *testEn
 		DBType:                 "sqlite",
 		DBPath:                 dbPath,
 		WSHub:                  ws.NewHub(logger),
+		Metrics:                metrics.New(metrics.Options{App: "pilot"}),
 		ReleaseProfileService:  releaseprofile.NewService(dbgen.New(db)),
 		Queries:                dbgen.New(db),
 		HealthService:          health.NewService(dbgen.New(db), nil, nil),
@@ -204,6 +206,7 @@ var protectedEndpoints = []struct{ method, path string }{
 	{"GET", "/api/v1/system/backup"},
 	{"POST", "/api/v1/system/restore"},
 	{"GET", "/api/v1/ws"},
+	{"GET", "/metrics"},
 	{"POST", "/api/v1/hooks/pulse/sync"},
 	{"GET", "/api/v1/release-profiles"},
 	{"GET", "/api/v1/delay-profile"},

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/beacon-stack/pilot/internal/core/blocklist"
 	"github.com/beacon-stack/pilot/internal/core/dbutil"
@@ -94,7 +95,8 @@ type Service struct {
 	animeR    AbsoluteEpisodeResolver
 	blocklist *blocklist.Service // nil-able; hard failures blocklist the release
 	recycle   *recyclebin.Service
-	subs      *subtitles.Client // nil-able; tells Morse about imported and replaced files
+	subs      *subtitles.Client      // nil-able; tells Morse about imported and replaced files
+	imports   *prometheus.CounterVec // nil until Instrument
 }
 
 // SetSubtitles makes the importer tell the subtitle service about each
@@ -192,6 +194,7 @@ func (s *Service) Subscribe() {
 // RetryFailedImports can re-run soft failures later. Hard failures spend
 // the whole retry budget at once: retrying a .exe never helps.
 func (s *Service) recordImportOutcome(ctx context.Context, grabID, contentPath string, importErr error) {
+	s.countImport(importErr)
 	now := time.Now().UTC().Format(time.RFC3339)
 	minAttempts := int64(0)
 	if errors.Is(importErr, ErrUnimportableContent) {

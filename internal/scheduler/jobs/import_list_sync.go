@@ -16,6 +16,9 @@ func ImportListSync(svc *importlist.Service, logger *slog.Logger) scheduler.Job 
 		Interval: 6 * time.Hour,
 		Fn: func(ctx context.Context) {
 			result := svc.Sync(ctx)
+			if len(result.Errors) > 0 {
+				scheduler.Fail(ctx)
+			}
 			logger.Info("import list sync completed",
 				slog.Int("lists_processed", result.ListsProcessed),
 				slog.Int("series_added", result.SeriesAdded),

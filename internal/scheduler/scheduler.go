@@ -22,8 +22,9 @@ type Job struct {
 // Scheduler runs a set of Jobs at their configured intervals.
 // Jobs run sequentially within their own goroutine; they do not block each other.
 type Scheduler struct {
-	jobs   []Job
-	logger *slog.Logger
+	jobs    []Job
+	logger  *slog.Logger
+	metrics *taskMetrics // nil until Instrument
 }
 
 // New creates a Scheduler.
@@ -50,7 +51,7 @@ func (s *Scheduler) Jobs() []Job {
 func (s *Scheduler) RunNow(_ context.Context, name string) error {
 	for _, j := range s.jobs {
 		if j.Name == name {
-			go j.Fn(context.Background())
+			go s.run(context.Background(), j)
 			return nil
 		}
 	}
@@ -71,7 +72,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					j.Fn(ctx)
+					s.run(ctx, j)
 				}
 			}
 		}()

@@ -16,6 +16,7 @@ import (
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 
 	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+	"github.com/beacon-stack/pulse/pkg/metrics"
 	"github.com/beacon-stack/pulse/pkg/notify"
 	"github.com/beacon-stack/pulse/pkg/notify/notifyapi"
 	"github.com/beacon-stack/pulse/pkg/tmdbsuggest"
@@ -107,6 +108,7 @@ type RouterConfig struct {
 	SeriesBulkService      *seriesbulk.Service
 	UnmappedService        *unmapped.Service
 	PulseSyncHandler       http.HandlerFunc
+	Metrics                *metrics.Registry // what GET /metrics serves; nil leaves the route out
 }
 
 const restorePath = "/api/v1/system/restore"
@@ -121,6 +123,8 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	// 1 MiB, except the database restore upload, which limits itself.
 	r.Use(middleware.MaxRequestBodySize(1<<20, restorePath))
 	r.Use(beaconlog.RequestLogger(cfg.Logger, beaconlog.RequestOptions{}))
+	// Outside Recovery, so the 500 a panic becomes is counted.
+	r.Use(cfg.Metrics.Middleware)
 	r.Use(middleware.Recovery(cfg.Logger))
 
 	// Unauthenticated health check for load balancers / container probes.
@@ -145,6 +149,14 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	// attached per route rather than by path prefix so nothing can route
 	// around it.
 	protected := r.With(gate.Middleware)
+
+	// Metrics for Prometheus, behind the gate like everything else: the
+	// figures describe the library and name the indexers in use. A scraper
+	// on the local network gets in as any local caller does; one elsewhere
+	// sends the API key (X-Api-Key, or ?apikey=).
+	if cfg.Metrics != nil {
+		protected.Method(http.MethodGet, "/metrics", cfg.Metrics.Handler())
+	}
 
 	// Pulse sync webhook — called by Beacon Pulse when configs change.
 	if cfg.PulseSyncHandler != nil {

@@ -59,6 +59,7 @@ func RSSSync(
 
 			grabbed, err := runRSSSync(ctx, idxSvc, showQ, dlSvc, blocklistSvc, profiles, logger)
 			if err != nil {
+				scheduler.Fail(ctx)
 				logger.Warn("task failed",
 					"task", "rss_sync",
 					"error", err,

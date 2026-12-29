@@ -16,6 +16,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/beacon-stack/pilot/internal/appinfo"
+	"github.com/beacon-stack/pilot/internal/metadata/apimetrics"
 )
 
 const (
@@ -46,7 +47,12 @@ type Client struct {
 	logger  *slog.Logger
 	limiter *rate.Limiter
 	cache   *responseCache
+	metrics *apimetrics.Provider // nil until Instrument
 }
+
+// Instrument counts the client's requests with p. Call it before the
+// client is used.
+func (c *Client) Instrument(p *apimetrics.Provider) { c.metrics = p }
 
 // New creates a new tmdbtv Client.
 // apiKey must not be empty. logger is used to log outbound requests;
@@ -635,7 +641,7 @@ func (c *Client) Get(ctx context.Context, path string, params url.Values, dst an
 
 // get performs a GET against the TMDB API, decodes the JSON body into dst,
 // and returns a structured error on non-200 responses.
-func (c *Client) get(ctx context.Context, path string, params url.Values, dst any) error {
+func (c *Client) get(ctx context.Context, path string, params url.Values, dst any) (err error) {
 	if params == nil {
 		params = url.Values{}
 	}
@@ -645,6 +651,7 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, dst an
 	cacheKey := path + "?" + params.Encode()
 	if c.cache != nil {
 		if body, ok := c.cache.get(cacheKey); ok {
+			c.metrics.CacheHit()
 			if err := json.Unmarshal(body, dst); err != nil {
 				return fmt.Errorf("decoding cached response: %w", err)
 			}
@@ -673,11 +680,15 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, dst an
 		}
 	}
 
+	started, status := time.Now(), 0
+	defer func() { c.metrics.Done(ctx, time.Since(started), status, err) }()
+
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("executing request: %w", err)
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
