@@ -33,6 +33,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/beacon-stack/pilot/internal/httplog"
 )
 
 // upstreamURL is where the master XML lives. Pinning to master/raw is
@@ -119,7 +121,7 @@ func New(cachePath string, logger *slog.Logger) *Service {
 	return &Service{
 		logger:      logger,
 		cachePath:   cachePath,
-		httpClient:  &http.Client{Timeout: fetchTimeout},
+		httpClient:  &http.Client{Timeout: fetchTimeout, Transport: httplog.Transport("metadata", http.DefaultTransport)},
 		byTMDBID:    make(map[int]*Mapping),
 		allByTMDBID: make(map[int][]*Mapping),
 	}
@@ -135,16 +137,16 @@ func (s *Service) Start(ctx context.Context) {
 	// Best-effort: load cached XML so anime detection works pre-network.
 	if s.cachePath != "" {
 		if err := s.loadFromDisk(); err != nil {
-			s.logger.Debug("animelist: no cached XML on disk yet", "path", s.cachePath, "error", err)
+			s.logger.DebugContext(ctx, "animelist: no cached XML on disk yet", "path", s.cachePath, "error", err)
 		} else {
-			s.logger.Info("animelist: loaded from disk cache", "entries", s.size(), "path", s.cachePath)
+			s.logger.InfoContext(ctx, "animelist: loaded from disk cache", "entries", s.size(), "path", s.cachePath)
 		}
 	}
 
 	// Fire one fetch immediately, then on a timer.
 	go func() {
 		if err := s.refresh(ctx); err != nil {
-			s.logger.Warn("animelist: initial fetch failed; using cached data", "error", err)
+			s.logger.WarnContext(ctx, "animelist: initial fetch failed; using cached data", "error", err)
 		}
 		t := time.NewTicker(refreshInterval)
 		defer t.Stop()
@@ -154,7 +156,7 @@ func (s *Service) Start(ctx context.Context) {
 				return
 			case <-t.C:
 				if err := s.refresh(ctx); err != nil {
-					s.logger.Warn("animelist: scheduled refresh failed", "error", err)
+					s.logger.WarnContext(ctx, "animelist: scheduled refresh failed", "error", err)
 				}
 			}
 		}
@@ -232,10 +234,10 @@ func (s *Service) refresh(ctx context.Context) error {
 	}
 	if s.cachePath != "" {
 		if err := writeAtomic(s.cachePath, body); err != nil {
-			s.logger.Warn("animelist: persisting cache failed", "path", s.cachePath, "error", err)
+			s.logger.WarnContext(ctx, "animelist: persisting cache failed", "path", s.cachePath, "error", err)
 		}
 	}
-	s.logger.Info("animelist: refreshed", "entries", s.size(), "bytes", len(body))
+	s.logger.InfoContext(ctx, "animelist: refreshed", "entries", s.size(), "bytes", len(body))
 	return nil
 }
 

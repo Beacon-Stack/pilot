@@ -212,7 +212,7 @@ func TestRestore_PutsBackAndNeverOverwrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, file, "new")
-	if err := f.svc.Restore(dest, file); !errors.Is(err, ErrTaken) {
+	if err := f.svc.Restore(context.Background(), dest, file); !errors.Is(err, ErrTaken) {
 		t.Fatalf("restore over a file = %v; want ErrTaken", err)
 	}
 	if b, _ := os.ReadFile(file); string(b) != "new" || !exists(dest) {
@@ -221,7 +221,7 @@ func TestRestore_PutsBackAndNeverOverwrites(t *testing.T) {
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.Restore(dest, file); err != nil {
+	if err := f.svc.Restore(context.Background(), dest, file); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(file); string(b) != "old" || exists(dest) {

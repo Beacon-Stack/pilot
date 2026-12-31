@@ -68,6 +68,7 @@ func RegisterDelayRoutes(api huma.API, q db.Querier) {
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to save the delay profile", err)
 		}
+		logChange(ctx, "delay profile changed", "settings", input.Body)
 		return &struct{ Body delayProfileBody }{Body: input.Body}, nil
 	})
 
@@ -115,6 +116,7 @@ func RegisterDelayRoutes(api huma.API, q db.Querier) {
 		if err := q.DeletePendingRelease(ctx, input.ID); err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to drop the pending release", err)
 		}
+		logChange(ctx, "pending release dropped", "pending_id", input.ID)
 		return nil, nil
 	})
 }

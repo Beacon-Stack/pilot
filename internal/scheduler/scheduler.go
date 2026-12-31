@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 )
 
 // Job describes a recurring background task.
@@ -29,6 +31,9 @@ type Scheduler struct {
 
 // New creates a Scheduler.
 func New(logger *slog.Logger) *Scheduler {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Scheduler{logger: logger}
 }
 
@@ -47,11 +52,12 @@ func (s *Scheduler) Jobs() []Job {
 // RunNow triggers the named job immediately in a new goroutine.
 // Returns an error if no job with that name is registered.
 // The job receives a detached context so it is not cancelled when the
-// caller's context (e.g. an HTTP request) completes.
-func (s *Scheduler) RunNow(_ context.Context, name string) error {
+// caller's context (e.g. an HTTP request) completes; its log fields stay,
+// so the run can be traced to the request.
+func (s *Scheduler) RunNow(ctx context.Context, name string) error {
 	for _, j := range s.jobs {
 		if j.Name == name {
-			go s.run(context.Background(), j)
+			go s.run(beaconlog.Detach(ctx), j)
 			return nil
 		}
 	}
@@ -66,7 +72,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 		go func() {
 			ticker := time.NewTicker(j.Interval)
 			defer ticker.Stop()
-			s.logger.Info("scheduler job registered", "job", j.Name, "interval", j.Interval)
+			s.logger.DebugContext(ctx, "scheduler job registered", "task", j.Name, "interval", j.Interval.String())
 			for {
 				select {
 				case <-ctx.Done():

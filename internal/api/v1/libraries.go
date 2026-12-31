@@ -157,6 +157,7 @@ func RegisterLibraryRoutes(api huma.API, librarySvc *library.Service) {
 		if err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to create library", err)
 		}
+		logChange(ctx, "library created", "library_id", lib.ID, "library", lib.Name, "path", lib.RootPath)
 		return &libraryOutput{Body: libToBody(lib)}, nil
 	})
 
@@ -196,6 +197,7 @@ func RegisterLibraryRoutes(api huma.API, librarySvc *library.Service) {
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to update library", err)
 		}
+		logChange(ctx, "library changed", "library_id", lib.ID, "library", lib.Name, "path", lib.RootPath)
 		return &libraryOutput{Body: libToBody(lib)}, nil
 	})
 
@@ -208,12 +210,14 @@ func RegisterLibraryRoutes(api huma.API, librarySvc *library.Service) {
 		Tags:          []string{"Libraries"},
 		DefaultStatus: http.StatusNoContent,
 	}, func(ctx context.Context, input *libraryDeleteInput) (*libraryDeleteOutput, error) {
+		old, _ := librarySvc.Get(ctx, input.ID) // for its name in the log
 		if err := librarySvc.Delete(ctx, input.ID); err != nil {
 			if errors.Is(err, library.ErrNotFound) {
 				return nil, huma.Error404NotFound("library not found")
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to delete library", err)
 		}
+		logChange(ctx, "library deleted", "library_id", input.ID, "library", old.Name)
 		return &libraryDeleteOutput{}, nil
 	})
 }

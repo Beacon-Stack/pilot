@@ -17,6 +17,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/dbutil"
 	"github.com/beacon-stack/pilot/internal/core/show"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/failing"
 	"github.com/beacon-stack/pilot/internal/metadata/tmdbtv"
 	"github.com/beacon-stack/pilot/internal/registry"
 	"github.com/beacon-stack/pilot/internal/trakt"
@@ -89,6 +90,7 @@ type Service struct {
 	logger      *slog.Logger
 	syncMu      sync.Mutex
 	metrics     *listMetrics // nil until Instrument
+	failing     *failing.Tracker
 }
 
 // NewService creates a new import list Service.
@@ -108,6 +110,7 @@ func NewService(
 		tmdbClient:  tmdbClient,
 		traktClient: traktClient,
 		logger:      logger,
+		failing:     failing.New(logger),
 	}
 }
 
@@ -378,24 +381,23 @@ func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 
 		pl, plErr := s.reg.NewImportList(cfg.Kind, cfg.Settings)
 		if plErr != nil {
+			s.failing.Failed(ctx, cfg.ID, plErr, "import list sync failed", "import_list", cfg.Name, "import_list_id", cfg.ID)
 			s.metrics.synced(cfg.ID, plErr)
 			result.Errors = append(result.Errors, fmt.Sprintf("list %q: %v", cfg.Name, plErr))
 			continue
 		}
 		s.injectClients(pl)
 
+		start, before := time.Now(), result
 		items, fetchErr := pl.Fetch(ctx)
 		s.metrics.synced(cfg.ID, fetchErr)
 		if fetchErr != nil {
+			s.failing.Failed(ctx, cfg.ID, fetchErr, "import list sync failed", "import_list", cfg.Name, "import_list_id", cfg.ID)
 			result.Errors = append(result.Errors, fmt.Sprintf("list %q fetch: %v", cfg.Name, fetchErr))
 			continue
 		}
 
-		s.logger.Info("import list fetched",
-			slog.String("list", cfg.Name),
-			slog.String("kind", cfg.Kind),
-			slog.Int("items", len(items)),
-		)
+		s.failing.OK(ctx, cfg.ID, "import list answers again", "import_list", cfg.Name, "import_list_id", cfg.ID)
 
 		for _, item := range items {
 			if item.TMDbID == 0 {
@@ -427,6 +429,8 @@ func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 					continue
 				}
 				s.metrics.seriesAdded(addErr)
+				s.failing.Failed(ctx, fmt.Sprintf("add:%d", item.TMDbID), addErr, "import list: could not add series",
+					"import_list", cfg.Name, "title", item.Title, "tmdb_id", item.TMDbID)
 				result.Errors = append(result.Errors, fmt.Sprintf("add %q (tmdb:%d): %v", item.Title, item.TMDbID, addErr))
 				continue
 			}
@@ -439,6 +443,9 @@ func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 				searchCount++
 			}
 		}
+		s.logger.InfoContext(ctx, "import list synced", "import_list", cfg.Name, "import_list_id", cfg.ID, "kind", cfg.Kind,
+			"items", len(items), "added", result.SeriesAdded-before.SeriesAdded, "skipped", result.SeriesSkipped-before.SeriesSkipped,
+			"failed", len(result.Errors)-len(before.Errors), "duration_ms", time.Since(start).Milliseconds())
 	}
 
 	return result

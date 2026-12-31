@@ -107,6 +107,7 @@ func RegisterReleaseProfileRoutes(api huma.API, svc *releaseprofile.Service) {
 		if err != nil {
 			return nil, releaseProfileError("create", err)
 		}
+		logChange(ctx, "release profile created", "release_profile_id", p.ID, "release_profile", p.Name)
 		return &releaseProfileOutput{Body: releaseProfileToBody(p)}, nil
 	})
 
@@ -138,6 +139,7 @@ func RegisterReleaseProfileRoutes(api huma.API, svc *releaseprofile.Service) {
 		if err != nil {
 			return nil, releaseProfileError("update", err)
 		}
+		logChange(ctx, "release profile changed", "release_profile_id", p.ID, "release_profile", p.Name)
 		return &releaseProfileOutput{Body: releaseProfileToBody(p)}, nil
 	})
 
@@ -149,9 +151,11 @@ func RegisterReleaseProfileRoutes(api huma.API, svc *releaseprofile.Service) {
 		Tags:          []string{"Release Profiles"},
 		DefaultStatus: http.StatusNoContent,
 	}, func(ctx context.Context, input *releaseProfileIDInput) (*struct{}, error) {
+		old, _ := svc.Get(ctx, input.ID) // for its name in the log
 		if err := svc.Delete(ctx, input.ID); err != nil {
 			return nil, releaseProfileError("delete", err)
 		}
+		logChange(ctx, "release profile deleted", "release_profile_id", input.ID, "release_profile", old.Name)
 		return nil, nil
 	})
 }

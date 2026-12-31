@@ -114,7 +114,10 @@ func (s *Service) DeleteFileWith(ctx context.Context, fileID string, opts Delete
 	if err := s.q.DeleteEpisodeFile(ctx, fileID); err != nil {
 		return fmt.Errorf("delete episode_file record %q: %w", fileID, err)
 	}
-	s.subs.Removed(fileID, opts.FromDisk)
+	s.subs.Removed(ctx, fileID, opts.FromDisk)
+
+	s.logger.InfoContext(ctx, "episode file deleted", "series_id", f.SeriesID, "episode_id", f.EpisodeID,
+		"path", f.Path, "from_disk", opts.FromDisk, "held", opts.Hold)
 
 	// The episode still has a file while another one is recorded for it.
 	remaining, err := s.q.ListEpisodeFilesByEpisodeID(ctx, f.EpisodeID)
@@ -258,7 +261,7 @@ func (s *Service) RenameFiles(ctx context.Context, seriesID string, settings Ren
 		// Look up the episode for this file.
 		ep, epErr := s.q.GetEpisode(ctx, f.EpisodeID)
 		if epErr != nil {
-			s.logger.Warn("rename: episode not found for file", "file_id", f.ID, "episode_id", f.EpisodeID)
+			s.logger.WarnContext(ctx, "rename: episode not found for file", "file_id", f.ID, "episode_id", f.EpisodeID)
 			continue
 		}
 
@@ -323,8 +326,8 @@ func (s *Service) RenameFiles(ctx context.Context, seriesID string, settings Ren
 				renameErrors = append(renameErrors, fmt.Sprintf("db update %s: %v", f.ID, dbErr))
 			}
 
-			s.logger.Info("renamed episode file", "old", f.Path, "new", newPath)
-			s.subs.Moved(f.Path, newPath)
+			s.logger.InfoContext(ctx, "renamed episode file", "series_id", seriesID, "episode_id", f.EpisodeID, "old", f.Path, "new", newPath)
+			s.subs.Moved(ctx, f.Path, newPath)
 
 			// Subtitles follow their episode. Never overwrite: an existing
 			// target is reported and the subtitle stays where it is.
@@ -337,12 +340,13 @@ func (s *Service) RenameFiles(ctx context.Context, seriesID string, settings Ren
 					renameErrors = append(renameErrors, fmt.Sprintf("rename %s → %s: %v", m.OldPath, m.NewPath, mvErr))
 					continue
 				}
-				s.logger.Info("moved subtitle with episode", "old", m.OldPath, "new", m.NewPath)
+				s.logger.InfoContext(ctx, "moved subtitle with episode", "old", m.OldPath, "new", m.NewPath)
 			}
 		}
 	}
 
 	if len(renameErrors) > 0 {
+		s.logger.WarnContext(ctx, "rename: some files were not renamed", "series_id", seriesID, "title", series.Title, "problems", renameErrors)
 		return previews, fmt.Errorf("rename errors: %s", strings.Join(renameErrors, "; "))
 	}
 	return previews, nil

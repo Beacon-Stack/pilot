@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/beacon-stack/pilot/internal/httplog"
 	"github.com/beacon-stack/pilot/internal/registry"
 	"github.com/beacon-stack/pilot/internal/safedialer"
 	"github.com/beacon-stack/pilot/pkg/plugin"
@@ -71,7 +72,7 @@ func New(cfg Config) *Client {
 	jar, _ := cookiejar.New(nil)
 	return &Client{
 		cfg:  cfg,
-		http: &http.Client{Jar: jar, Timeout: 30 * time.Second, Transport: safedialer.LANTransport()},
+		http: &http.Client{Jar: jar, Timeout: 30 * time.Second, Transport: httplog.Transport("downloader", safedialer.LANTransport())},
 	}
 }
 
@@ -333,7 +334,7 @@ func (c *Client) addTorrentURL(ctx context.Context, torrentURL string) (string, 
 // errMagnetRedirect instead of following it (Go's HTTP client cannot do so).
 func (c *Client) fetchURL(ctx context.Context, rawURL string) ([]byte, error) {
 	client := &http.Client{
-		Transport: safedialer.LANTransport(),
+		Transport: httplog.Transport("downloader", safedialer.LANTransport()),
 		Timeout:   30 * time.Second,
 		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
 			if strings.HasPrefix(req.URL.String(), "magnet:") {

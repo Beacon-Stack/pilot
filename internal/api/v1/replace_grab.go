@@ -119,21 +119,21 @@ func replaceGrab(ctx context.Context, d replaceDeps, grab db.GrabHistory, source
 		InfoHash:     dbutil.NullStringValue(grab.InfoHash),
 	})
 	if err != nil && !errors.Is(err, blocklist.ErrAlreadyBlocklisted) {
-		d.logger.Warn("replace: could not blocklist the stalled release", "release", grab.ReleaseTitle, "error", err)
+		d.logger.WarnContext(ctx, "replace: could not blocklist the stalled release", "release", grab.ReleaseTitle, "error", err)
 	}
 	if err := d.markFailed(ctx, grab.ID); err != nil {
-		d.logger.Warn("replace: could not close the stalled grab", "grab_id", grab.ID, "error", err)
+		d.logger.WarnContext(ctx, "replace: could not close the stalled grab", "release", grab.ReleaseTitle, "error", err)
 	}
 	if grab.DownloadClientID != nil && grab.ClientItemID != nil {
 		err := d.remove(ctx, *grab.DownloadClientID, *grab.ClientItemID)
 		if err != nil && !errors.Is(err, plugin.ErrItemNotFound) {
-			d.logger.Warn("replace: could not remove the stalled download from its client", "release", grab.ReleaseTitle, "error", err)
+			d.logger.WarnContext(ctx, "replace: could not remove the stalled download from its client", "release", grab.ReleaseTitle, "error", err)
 			out := *res
 			out.Reason = "the stalled download could not be removed from its client: " + err.Error()
 			return &out, nil
 		}
 	}
-	d.logger.Info("replace: swapped a stalled download", "removed", grab.ReleaseTitle, "grabbed", res.ReleaseTitle, "source", source)
+	d.logger.InfoContext(ctx, "replace: swapped a stalled download", "stalled_grab_id", grab.ID, "removed", grab.ReleaseTitle, "grabbed", res.ReleaseTitle, "source", source)
 	return res, nil
 }
 

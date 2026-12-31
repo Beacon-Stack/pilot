@@ -93,7 +93,7 @@ func TestSearchQueue_SearchesInOrderOneAtATime(t *testing.T) {
 	rec := &queueRecorder{}
 	q, idle := newTestQueue(rec)
 
-	if got := q.add(items(target("e1", 1, 1), target("e2", 1, 2), target("e3", 1, 3))); got != 3 {
+	if got := q.add(context.Background(), items(target("e1", 1, 1), target("e2", 1, 2), target("e3", 1, 3))); got != 3 {
 		t.Fatalf("queued %d, want 3", got)
 	}
 	waitIdle(t, idle)
@@ -114,9 +114,9 @@ func TestSearchQueue_DoesNotQueueAnEpisodeTwice(t *testing.T) {
 	rec := &queueRecorder{gate: make(chan struct{})}
 	q, idle := newTestQueue(rec)
 
-	q.add(items(target("e1", 1, 1), target("e2", 1, 2)))
+	q.add(context.Background(), items(target("e1", 1, 1), target("e2", 1, 2)))
 	// e1 is being searched (held at the gate) and e2 is waiting: neither is taken again.
-	if got := q.add(items(target("e1", 1, 1), target("e2", 1, 2), target("e3", 1, 3))); got != 1 {
+	if got := q.add(context.Background(), items(target("e1", 1, 1), target("e2", 1, 2), target("e3", 1, 3))); got != 1 {
 		t.Errorf("queued %d, want only the 1 new episode", got)
 	}
 	close(rec.gate)
@@ -126,7 +126,7 @@ func TestSearchQueue_DoesNotQueueAnEpisodeTwice(t *testing.T) {
 	}
 
 	// Once searched, an episode can be queued again.
-	if got := q.add(items(target("e1", 1, 1))); got != 1 {
+	if got := q.add(context.Background(), items(target("e1", 1, 1))); got != 1 {
 		t.Errorf("queued %d after the queue drained, want 1", got)
 	}
 	waitIdle(t, idle)
@@ -136,7 +136,7 @@ func TestSearchQueue_SkipsEpisodesNoLongerWanted(t *testing.T) {
 	rec := &queueRecorder{unwanted: map[string]bool{"e2": true}}
 	q, idle := newTestQueue(rec)
 
-	q.add(items(target("e1", 1, 1), target("e2", 1, 2), target("e3", 1, 3)))
+	q.add(context.Background(), items(target("e1", 1, 1), target("e2", 1, 2), target("e3", 1, 3)))
 	waitIdle(t, idle)
 
 	calls := rec.searched()
@@ -149,7 +149,7 @@ func TestSearchQueue_AFailedSearchDoesNotStopTheQueue(t *testing.T) {
 	rec := &queueRecorder{}
 	q, idle := newTestQueue(rec)
 
-	q.add(items(target("bad", 1, 99), target("e1", 1, 1)))
+	q.add(context.Background(), items(target("bad", 1, 99), target("e1", 1, 1)))
 	waitIdle(t, idle)
 	if got := len(rec.searched()); got != 2 {
 		t.Errorf("ran %d searches, want 2", got)
@@ -295,7 +295,7 @@ func TestSearchQueue_FallsBackToEpisodesWhenNoPackIsGrabbed(t *testing.T) {
 	rec := &queueRecorder{noMatch: map[string]bool{searchKey(pack(2)): true}}
 	q, idle := newTestQueue(rec)
 
-	q.add([]searchItem{
+	q.add(context.Background(), []searchItem{
 		{target: pack(1), fallback: []autoSearchParams{target("s1e1", 1, 1), target("s1e2", 1, 2)}},
 		{target: pack(2), fallback: []autoSearchParams{target("s2e1", 2, 1), target("s2e2", 2, 2)}},
 	})

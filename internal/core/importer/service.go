@@ -21,6 +21,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
 	"github.com/beacon-stack/pilot/internal/core/blocklist"
 	"github.com/beacon-stack/pilot/internal/core/dbutil"
 	"github.com/beacon-stack/pilot/internal/core/mediacheck"
@@ -31,6 +33,8 @@ import (
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/diskspace"
 	"github.com/beacon-stack/pilot/internal/events"
+	"github.com/beacon-stack/pilot/internal/failing"
+	"github.com/beacon-stack/pilot/internal/grablog"
 	"github.com/beacon-stack/pilot/internal/parser"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 )
@@ -97,6 +101,7 @@ type Service struct {
 	recycle   *recyclebin.Service
 	subs      *subtitles.Client      // nil-able; tells Morse about imported and replaced files
 	imports   *prometheus.CounterVec // nil until Instrument
+	failing   *failing.Tracker       // library folders that can't be written, by path
 }
 
 // SetSubtitles makes the importer tell the subtitle service about each
@@ -133,14 +138,14 @@ func (s *Service) requestSubtitles(ctx context.Context, fileID, episodeID, serie
 	if series.ImdbID != nil {
 		v.IMDBID = *series.ImdbID
 	}
-	s.subs.Imported(v)
+	s.subs.Imported(ctx, v)
 }
 
 // NewService creates a new Service. animeR may be nil; anime files named
 // by absolute episode number are then not resolved. blocklistSvc may be
 // nil (tests); hard import failures then skip the blocklist step.
 func NewService(q db.Querier, bus *events.Bus, logger *slog.Logger, mm *mediamanagement.Service, animeR AbsoluteEpisodeResolver, blocklistSvc *blocklist.Service) *Service {
-	return &Service{q: q, bus: bus, logger: logger, mm: mm, animeR: animeR, blocklist: blocklistSvc, recycle: recyclebin.New(mm, logger)}
+	return &Service{q: q, bus: bus, logger: logger, mm: mm, animeR: animeR, blocklist: blocklistSvc, recycle: recyclebin.New(mm, logger), failing: failing.New(logger)}
 }
 
 // Subscribe registers the import handler on the event bus.
@@ -153,17 +158,18 @@ func (s *Service) Subscribe() {
 		grabID, _ := e.Data["grab_id"].(string)
 		contentPath, _ := e.Data["content_path"].(string)
 		if grabID == "" {
-			s.logger.Warn("import: TypeDownloadDone event missing grab_id")
+			s.logger.WarnContext(ctx, "import: TypeDownloadDone event missing grab_id")
 			return
+		}
+		ctx = beaconlog.With(ctx, "grab_id", grabID)
+		release := ""
+		if grab, err := s.q.GetGrabByID(ctx, grabID); err == nil {
+			ctx, release = grablog.With(ctx, grab), grab.ReleaseTitle
 		}
 		err := s.ImportFile(ctx, grabID, contentPath)
 		s.recordImportOutcome(ctx, grabID, contentPath, err)
 		if err != nil {
-			s.logger.Error("import failed",
-				"grab_id", grabID,
-				"content_path", contentPath,
-				"error", err,
-			)
+			s.logImportFailure(ctx, err, "release", release, "source", contentPath)
 			// Best-effort series_title lookup so the activity row
 			// renders "Import failed for <Show>" instead of just
 			// "Import failed for ".
@@ -186,6 +192,21 @@ func (s *Service) Subscribe() {
 	})
 }
 
+// logImportFailure logs a failed import: at ERROR when only a person can
+// put it right (the content is no video, or the library can't be written),
+// at WARN when the automatic retry may still succeed.
+func (s *Service) logImportFailure(ctx context.Context, err error, args ...any) {
+	args = append(args, "error", err)
+	switch {
+	case errors.Is(err, ErrUnimportableContent):
+		s.logger.ErrorContext(ctx, "import failed for good: the download holds nothing to import", args...)
+	case errors.Is(err, fs.ErrPermission):
+		s.logger.ErrorContext(ctx, "import failed: Pilot may not read the download or write to the library", args...)
+	default:
+		s.logger.WarnContext(ctx, "import failed; it will be tried again", args...)
+	}
+}
+
 // recordImportOutcome persists the import result on the grab row, and on
 // a HARD failure (content that can never import — fake uploads)
 // blocklists the release so search and RSS never grab it again.
@@ -206,7 +227,7 @@ func (s *Service) recordImportOutcome(ctx context.Context, grabID, contentPath s
 		AttemptedAt: now,
 		ID:          grabID,
 	}); err != nil {
-		s.logger.Warn("import: failed to note import attempt", "grab_id", grabID, "error", err)
+		s.logger.WarnContext(ctx, "import: failed to note import attempt", "error", err)
 	}
 	if importErr == nil {
 		if err := s.q.SetGrabImportState(ctx, db.SetGrabImportStateParams{
@@ -215,7 +236,7 @@ func (s *Service) recordImportOutcome(ctx context.Context, grabID, contentPath s
 			ImportError:  "",
 			ID:           grabID,
 		}); err != nil {
-			s.logger.Warn("import: failed to record import success", "grab_id", grabID, "error", err)
+			s.logger.WarnContext(ctx, "import: failed to record import success", "error", err)
 		}
 		return
 	}
@@ -226,7 +247,7 @@ func (s *Service) recordImportOutcome(ctx context.Context, grabID, contentPath s
 		ImportError:  importErr.Error(),
 		ID:           grabID,
 	}); err != nil {
-		s.logger.Warn("import: failed to record import failure", "grab_id", grabID, "error", err)
+		s.logger.WarnContext(ctx, "import: failed to record import failure", "error", err)
 	}
 
 	if !errors.Is(importErr, ErrUnimportableContent) || s.blocklist == nil {
@@ -234,7 +255,7 @@ func (s *Service) recordImportOutcome(ctx context.Context, grabID, contentPath s
 	}
 	grab, err := s.q.GetGrabByID(ctx, grabID)
 	if err != nil {
-		s.logger.Warn("import: cannot blocklist, grab lookup failed", "grab_id", grabID, "error", err)
+		s.logger.WarnContext(ctx, "import: cannot blocklist, grab lookup failed", "error", err)
 		return
 	}
 	entry := blocklist.StallEntry{
@@ -255,23 +276,23 @@ func (s *Service) recordImportOutcome(ctx context.Context, grabID, contentPath s
 		entry.InfoHash = *grab.InfoHash
 	}
 	if err := s.blocklist.AddFromImportFailure(ctx, entry); err != nil && !errors.Is(err, blocklist.ErrAlreadyBlocklisted) {
-		s.logger.Warn("import: failed to blocklist unimportable release",
-			"grab_id", grabID, "release", grab.ReleaseTitle, "error", err)
+		s.logger.WarnContext(ctx, "import: failed to blocklist unimportable release",
+			"release", grab.ReleaseTitle, "error", err)
 		return
 	}
-	s.logger.Info("import: blocklisted unimportable release",
+	s.logger.DebugContext(ctx, "import: blocklisted unimportable release",
 		"release", grab.ReleaseTitle, "reason", importErr.Error())
 }
 
 // ImportFile performs the full import pipeline for a completed download.
 // contentPath may be a single video file or a directory (season pack).
 func (s *Service) ImportFile(ctx context.Context, grabID, contentPath string) error {
-	s.logger.Info("import started", "grab_id", grabID, "content_path", contentPath)
-
 	grab, err := s.q.GetGrabByID(ctx, grabID)
 	if err != nil {
 		return fmt.Errorf("loading grab %q: %w", grabID, err)
 	}
+	ctx = grablog.With(ctx, grab)
+	s.logger.InfoContext(ctx, "import started", "release", grab.ReleaseTitle, "source", contentPath)
 	return s.importIntoSeries(ctx, grab, qualityFromGrab(grab), contentPath, grabID)
 }
 
@@ -290,13 +311,18 @@ func (s *Service) ImportFile(ctx context.Context, grabID, contentPath string) er
 // caller doesn't know what the file actually is and the parser will
 // re-derive what it can from the filename.
 func (s *Service) ImportFromHaulRecord(ctx context.Context, seriesID, contentPath string, quality plugin.Quality) error {
-	s.logger.Info("import started (from Haul record)", "series_id", seriesID, "content_path", contentPath)
+	ctx = grablog.For(ctx, seriesID, nil, nil)
+	s.logger.InfoContext(ctx, "import started (from Haul record)", "source", contentPath)
 
 	// Synthesize a minimal grab for downstream call sites that read
 	// grab.SeriesID. No grab_history row is created — this import is
 	// orthogonal to the grab pipeline.
 	grab := db.GrabHistory{SeriesID: seriesID}
-	return s.importIntoSeries(ctx, grab, quality, contentPath, "")
+	err := s.importIntoSeries(ctx, grab, quality, contentPath, "")
+	if err != nil {
+		s.logger.WarnContext(ctx, "import failed (from Haul record)", "source", contentPath, "error", err)
+	}
+	return err
 }
 
 // importIntoSeries is the post-grab-loaded portion of ImportFile.
@@ -311,6 +337,8 @@ func (s *Service) importIntoSeries(
 	contentPath string,
 	grabID string,
 ) error {
+	start := time.Now()
+	var imported []string // where each episode's file went
 	episodes, err := s.q.ListEpisodesBySeriesID(ctx, grab.SeriesID)
 	if err != nil {
 		return fmt.Errorf("loading episodes for series %q: %w", grab.SeriesID, err)
@@ -333,7 +361,7 @@ func (s *Service) importIntoSeries(
 		if !videoExtensions[filepath.Ext(contentPath)] {
 			return fmt.Errorf("%w: not a recognised video extension: %q", ErrUnimportableContent, filepath.Ext(contentPath))
 		}
-		if err := s.importSingleFile(ctx, contentPath, grab, epIndex, quality); err != nil {
+		if imported, err = s.importSingleFile(ctx, contentPath, grab, epIndex, quality); err != nil {
 			return err
 		}
 	} else {
@@ -345,11 +373,14 @@ func (s *Service) importIntoSeries(
 				return werr
 			}
 			if !videoExtensions[filepath.Ext(path)] {
+				s.logger.DebugContext(ctx, "import: not a video, left alone", "path", path)
 				return nil
 			}
 			videoCount++
-			if err := s.importSingleFile(ctx, path, grab, epIndex, quality); err != nil {
-				s.logger.Warn("import: failed to import file from season pack",
+			dests, err := s.importSingleFile(ctx, path, grab, epIndex, quality)
+			imported = append(imported, dests...)
+			if err != nil {
+				s.logger.WarnContext(ctx, "import: failed to import file from season pack",
 					"path", path,
 					"error", err,
 				)
@@ -389,8 +420,26 @@ func (s *Service) importIntoSeries(
 		},
 	})
 
-	s.logger.Info("import complete", "series_id", grab.SeriesID, "content_path", contentPath)
+	line := []any{"series", seriesTitle, "source", contentPath, "destination", destination(imported),
+		"episodes", len(imported), "quality", qualityLabel(quality), "duration_ms", time.Since(start).Milliseconds()}
+	if len(imported) == 0 {
+		s.logger.WarnContext(ctx, "import finished, but no file matched an episode", line...)
+	} else {
+		s.logger.InfoContext(ctx, "import finished", line...)
+	}
 	return nil
+}
+
+// destination is where an import put its files: the file, or the folder
+// of the first one when there are several.
+func destination(paths []string) string {
+	switch len(paths) {
+	case 0:
+		return ""
+	case 1:
+		return paths[0]
+	}
+	return filepath.Dir(paths[0])
 }
 
 // qualityLabel renders a plugin.Quality as a short human label
@@ -425,7 +474,7 @@ func (s *Service) resolveEpisodeInfo(
 		series, sErr := s.q.GetSeries(ctx, grab.SeriesID)
 		if sErr == nil {
 			if season, ep, ok := s.animeR.AbsoluteToTMDBEpisode(int(series.TmdbID), info.AbsoluteEpisode); ok {
-				s.logger.Info("import: resolved anime absolute episode via animelist",
+				s.logger.InfoContext(ctx, "import: resolved anime absolute episode via animelist",
 					"path", srcPath,
 					"absolute", info.AbsoluteEpisode,
 					"season", season,
@@ -441,29 +490,30 @@ func (s *Service) resolveEpisodeInfo(
 }
 
 // importSingleFile parses the filename, matches it to an episode, and calls
-// AttachFile to do the actual disk transfer and DB write.
+// AttachFile to do the actual disk transfer and DB write. It returns where
+// the file went, once per episode it was attached to.
 func (s *Service) importSingleFile(
 	ctx context.Context,
 	srcPath string,
 	grab db.GrabHistory,
 	epIndex map[epKey]db.Episode,
 	quality plugin.Quality,
-) error {
+) ([]string, error) {
 	info := s.resolveEpisodeInfo(ctx, srcPath, grab)
 
 	if len(info.Episodes) == 0 {
-		s.logger.Warn("import: could not parse season/episode from filename, skipping",
+		s.logger.WarnContext(ctx, "import: could not parse season/episode from filename, skipping",
 			"path", srcPath,
 		)
-		return nil
+		return nil, nil
 	}
 
+	var dests []string
 	// Import each episode number mentioned in the filename (e.g. multi-episode files).
 	for _, epNum := range info.Episodes {
 		ep, ok := epIndex[epKey{info.Season, epNum}]
 		if !ok {
-			s.logger.Warn("import: no matching episode in DB, skipping",
-				"series_id", grab.SeriesID,
+			s.logger.WarnContext(ctx, "import: no matching episode in DB, skipping",
 				"season", info.Season,
 				"episode", epNum,
 				"path", srcPath,
@@ -473,36 +523,41 @@ func (s *Service) importSingleFile(
 
 		info2, statErr := os.Stat(srcPath)
 		if statErr != nil {
-			return fmt.Errorf("stat source file %q: %w", srcPath, statErr)
+			return dests, fmt.Errorf("stat source file %q: %w", srcPath, statErr)
 		}
 
-		if err := s.attachFile(ctx, ep.ID, grab.SeriesID, srcPath, info2.Size(), quality, grab.ID); err != nil {
-			return fmt.Errorf("attaching file for S%02dE%02d: %w", info.Season, epNum, err)
+		dest, err := s.attachFile(ctx, ep.ID, grab.SeriesID, srcPath, info2.Size(), quality, grab.ID)
+		if err != nil {
+			return dests, fmt.Errorf("attaching file for S%02dE%02d: %w", info.Season, epNum, err)
 		}
+		dests = append(dests, dest)
 	}
-	return nil
+	return dests, nil
 }
 
 // AttachFile transfers srcPath into the library, applying rename if configured.
 // Creates the episode_files record, marks the episode as having a file
 // and ends its hold, if it was held after a removal.
 func (s *Service) AttachFile(ctx context.Context, episodeID, seriesID, filePath string, sizeBytes int64, quality plugin.Quality) error {
-	return s.attachFile(ctx, episodeID, seriesID, filePath, sizeBytes, quality, "")
+	_, err := s.attachFile(ctx, episodeID, seriesID, filePath, sizeBytes, quality, "")
+	return err
 }
 
 // attachFile is AttachFile for a file downloaded by grab grabID ("" when
-// not known), which is recorded on the file.
-func (s *Service) attachFile(ctx context.Context, episodeID, seriesID, filePath string, sizeBytes int64, quality plugin.Quality, grabID string) error {
+// not known), which is recorded on the file. It returns where the file is
+// now.
+func (s *Service) attachFile(ctx context.Context, episodeID, seriesID, filePath string, sizeBytes int64, quality plugin.Quality, grabID string) (string, error) {
+	ctx = grablog.For(ctx, seriesID, &episodeID, nil)
 	// A file with no data (an incomplete, preallocated download) would mark
 	// the episode as having a file, and it would never be downloaded again.
 	if err := mediacheck.Check(filePath); err != nil {
-		return fmt.Errorf("not importing: %w", err)
+		return "", fmt.Errorf("not importing: %w", err)
 	}
 
 	// Load media management settings.
 	mm, err := s.mm.Get(ctx)
 	if err != nil {
-		return fmt.Errorf("loading media management settings: %w", err)
+		return "", fmt.Errorf("loading media management settings: %w", err)
 	}
 
 	// The destination is always the library's series and season folders.
@@ -513,15 +568,15 @@ func (s *Service) attachFile(ctx context.Context, episodeID, seriesID, filePath 
 	{
 		series, seriesErr := s.q.GetSeries(ctx, seriesID)
 		if seriesErr != nil {
-			return fmt.Errorf("loading series for import: %w", seriesErr)
+			return "", fmt.Errorf("loading series for import: %w", seriesErr)
 		}
 		ep, epErr := s.q.GetEpisode(ctx, episodeID)
 		if epErr != nil {
-			return fmt.Errorf("loading episode for import: %w", epErr)
+			return "", fmt.Errorf("loading episode for import: %w", epErr)
 		}
 		lib, libErr := s.q.GetLibrary(ctx, series.LibraryID)
 		if libErr != nil {
-			return fmt.Errorf("loading library for import: %w", libErr)
+			return "", fmt.Errorf("loading library for import: %w", libErr)
 		}
 
 		// Use library-level format overrides if set, else global settings.
@@ -564,7 +619,7 @@ func (s *Service) attachFile(ctx context.Context, episodeID, seriesID, filePath 
 			destPath = filepath.Join(filepath.Dir(destPath), filepath.Base(filePath))
 		}
 
-		s.logger.Info("import destination computed",
+		s.logger.DebugContext(ctx, "import destination computed",
 			"src", filePath,
 			"dest", destPath,
 			"renamed", mm.RenameEpisodes,
@@ -587,27 +642,29 @@ func (s *Service) attachFile(ctx context.Context, episodeID, seriesID, filePath 
 	existing, err := s.q.GetEpisodeFileByPath(ctx, destPath)
 	switch {
 	case err == nil && existing.EpisodeID != episodeID:
-		return fmt.Errorf("destination %q is already recorded for a different episode (%s)", destPath, existing.EpisodeID)
+		return "", fmt.Errorf("destination %q is already recorded for a different episode (%s)", destPath, existing.EpisodeID)
 	case err == nil:
 		if sameImportedFile(filePath, destPath, sizeBytes) {
 			alreadyRecorded = true
 		} else {
 			if dErr := s.q.DeleteEpisodeFile(ctx, existing.ID); dErr != nil {
-				return fmt.Errorf("removing stale episode_file record: %w", dErr)
+				return "", fmt.Errorf("removing stale episode_file record: %w", dErr)
 			}
+			s.logger.InfoContext(ctx, "replacing the episode's file", "path", destPath,
+				"old_quality", storedQuality(existing.QualityJson), "new_quality", qualityLabel(quality))
 		}
 	case errors.Is(err, sql.ErrNoRows):
 	default:
-		return fmt.Errorf("checking existing episode_file record: %w", err)
+		return "", fmt.Errorf("checking existing episode_file record: %w", err)
 	}
 
 	if !alreadyRecorded {
 		// Create destination directory.
 		if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 			if errors.Is(err, fs.ErrPermission) {
-				return fmt.Errorf("creating destination directory: %w (the library folder is not writable by Pilot's user, uid %d; fix its ownership and the import will be retried automatically)", err, os.Getuid())
+				return "", fmt.Errorf("creating destination directory: %w (the library folder is not writable by Pilot's user, uid %d; fix its ownership and the import will be retried automatically)", err, os.Getuid())
 			}
-			return fmt.Errorf("creating destination directory: %w", err)
+			return "", fmt.Errorf("creating destination directory: %w", err)
 		}
 
 		// Transfer: hardlink with copy fallback.
@@ -626,18 +683,18 @@ func (s *Service) attachFile(ctx context.Context, episodeID, seriesID, filePath 
 				return nil
 			}
 			if err := transferFileReplacing(filePath, destPath, minFree, beforeReplace); err != nil {
-				return fmt.Errorf("transferring %q → %q: %w", filePath, destPath, err)
+				return "", fmt.Errorf("transferring %q → %q: %w", filePath, destPath, err)
 			}
 		}
 
 		// Copy extra files (subtitles, NFOs, etc.) when configured.
 		if mm.ImportExtraFiles && len(mm.ExtraFileExtensions) > 0 {
-			copyExtraFiles(s.logger, filepath.Dir(filePath), filepath.Dir(destPath), mm.ExtraFileExtensions)
+			copyExtraFiles(ctx, s.logger, filepath.Dir(filePath), filepath.Dir(destPath), mm.ExtraFileExtensions)
 		}
 
 		qualityJSON, err := json.Marshal(quality)
 		if err != nil {
-			return fmt.Errorf("marshaling quality: %w", err)
+			return "", fmt.Errorf("marshaling quality: %w", err)
 		}
 
 		now := time.Now().UTC().Format(time.RFC3339)
@@ -654,12 +711,12 @@ func (s *Service) attachFile(ctx context.Context, episodeID, seriesID, filePath 
 			IndexedAt:   now,
 			GrabID:      dbutil.NullableString(grabID),
 		}); err != nil {
-			return fmt.Errorf("creating episode_file record: %w", err)
+			return "", fmt.Errorf("creating episode_file record: %w", err)
 		}
 
 		// The new file is in place and recorded: retire any other file
 		// this episode had (an upgrade to a different filename).
-		s.removeReplacedFiles(ctx, episodeID, seriesID, destPath)
+		s.removeReplacedFiles(ctx, episodeID, seriesID, destPath, quality)
 		s.requestSubtitles(ctx, fileID, episodeID, seriesID, destPath, filePath)
 	}
 
@@ -667,7 +724,7 @@ func (s *Service) attachFile(ctx context.Context, episodeID, seriesID, filePath 
 	// don't clobber title/overview/air_date.
 	ep, err := s.q.GetEpisode(ctx, episodeID)
 	if err != nil {
-		return fmt.Errorf("fetching episode %q to update has_file: %w", episodeID, err)
+		return "", fmt.Errorf("fetching episode %q to update has_file: %w", episodeID, err)
 	}
 	if _, err := s.q.UpdateEpisode(ctx, db.UpdateEpisodeParams{
 		ID:             ep.ID,
@@ -678,20 +735,16 @@ func (s *Service) attachFile(ctx context.Context, episodeID, seriesID, filePath 
 		StillPath:      ep.StillPath,
 		RuntimeMinutes: ep.RuntimeMinutes,
 	}); err != nil {
-		return fmt.Errorf("marking episode %q as has_file: %w", episodeID, err)
+		return "", fmt.Errorf("marking episode %q as has_file: %w", episodeID, err)
 	}
 	// A file for it is here: an episode held after its file was removed
 	// is fetched as usual again.
 	if err := s.q.EndEpisodeHold(ctx, episodeID); err != nil {
-		return fmt.Errorf("ending hold on episode %q: %w", episodeID, err)
+		return "", fmt.Errorf("ending hold on episode %q: %w", episodeID, err)
 	}
 
-	s.logger.Info("episode file attached",
-		"episode_id", episodeID,
-		"series_id", seriesID,
-		"path", destPath,
-	)
-	return nil
+	s.logger.DebugContext(ctx, "episode file attached", "source", filePath, "path", destPath, "already_recorded", alreadyRecorded)
+	return destPath, nil
 }
 
 // sameImportedFile reports whether dest already holds the file being
@@ -713,10 +766,10 @@ func sameImportedFile(src, dest string, srcSize int64) bool {
 // are removed from disk; a recorded file anywhere else (a download
 // folder, another mount) keeps its bytes and only loses its record.
 // Failures are logged, not returned: the new file is already imported.
-func (s *Service) removeReplacedFiles(ctx context.Context, episodeID, seriesID, keepPath string) {
+func (s *Service) removeReplacedFiles(ctx context.Context, episodeID, seriesID, keepPath string, quality plugin.Quality) {
 	files, err := s.q.ListEpisodeFilesByEpisodeID(ctx, episodeID)
 	if err != nil {
-		s.logger.Warn("import: listing episode files for replacement", "episode_id", episodeID, "error", err)
+		s.logger.WarnContext(ctx, "import: listing episode files for replacement", "error", err)
 		return
 	}
 	root := s.libraryRoot(ctx, seriesID)
@@ -727,23 +780,32 @@ func (s *Service) removeReplacedFiles(ctx context.Context, episodeID, seriesID, 
 		if root != "" && pathWithin(root, f.Path) {
 			recycledTo, err := s.recycle.Delete(ctx, f.Path, root)
 			if err != nil {
-				s.logger.Warn("import: could not delete replaced file; keeping its record",
-					"episode_id", episodeID, "path", f.Path, "error", err)
+				s.logger.WarnContext(ctx, "import: could not delete replaced file; keeping its record",
+					"path", f.Path, "error", err)
 				continue
 			}
-			s.logger.Info("import: removed replaced file", "episode_id", episodeID, "path", f.Path,
-				"replaced_by", keepPath, "recycled_to", recycledTo)
+			s.logger.InfoContext(ctx, "episode file replaced", "path", f.Path, "replaced_by", keepPath, "recycled_to", recycledTo,
+				"old_quality", storedQuality(f.QualityJson), "new_quality", qualityLabel(quality))
 		} else {
-			s.logger.Info("import: replaced file is outside the library; leaving it on disk",
-				"episode_id", episodeID, "path", f.Path)
+			s.logger.InfoContext(ctx, "import: replaced file is outside the library; leaving it on disk",
+				"path", f.Path)
 		}
 		if err := s.q.DeleteEpisodeFile(ctx, f.ID); err != nil {
-			s.logger.Warn("import: removing replaced file record", "episode_file_id", f.ID, "error", err)
+			s.logger.WarnContext(ctx, "import: removing replaced file record", "episode_file_id", f.ID, "error", err)
 		}
 		// Its subtitles were named for the old file; the new file gets
 		// its own.
-		s.subs.Removed(f.ID, true)
+		s.subs.Removed(ctx, f.ID, true)
 	}
+}
+
+// storedQuality is the label of a quality as stored on an episode file.
+func storedQuality(raw string) string {
+	var q plugin.Quality
+	if json.Unmarshal([]byte(raw), &q) != nil || q.Resolution == "" {
+		return "unknown"
+	}
+	return qualityLabel(q)
 }
 
 // libraryRoot returns the root folder of the series' library, or "" when
@@ -898,7 +960,7 @@ func transferFileReplacing(src, dst string, minFree uint64, beforeReplace func()
 
 // copyExtraFiles walks srcDir and transfers any file whose extension matches
 // one of exts into destDir. Errors are logged but do not abort the import.
-func copyExtraFiles(logger *slog.Logger, srcDir, destDir string, exts []string) {
+func copyExtraFiles(ctx context.Context, logger *slog.Logger, srcDir, destDir string, exts []string) {
 	extSet := make(map[string]bool, len(exts))
 	for _, e := range exts {
 		e = strings.TrimSpace(e)
@@ -910,7 +972,7 @@ func copyExtraFiles(logger *slog.Logger, srcDir, destDir string, exts []string) 
 
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
-		logger.Warn("extra files: cannot read source dir", "dir", srcDir, "error", err)
+		logger.WarnContext(ctx, "extra files: cannot read source dir", "dir", srcDir, "error", err)
 		return
 	}
 
@@ -925,7 +987,7 @@ func copyExtraFiles(logger *slog.Logger, srcDir, destDir string, exts []string) 
 		src := filepath.Join(srcDir, name)
 		dst := filepath.Join(destDir, name)
 		if err := transferFile(src, dst, 0); err != nil {
-			logger.Warn("extra files: transfer failed", "src", src, "dst", dst, "error", err)
+			logger.WarnContext(ctx, "extra files: transfer failed", "src", src, "dst", dst, "error", err)
 		}
 	}
 }

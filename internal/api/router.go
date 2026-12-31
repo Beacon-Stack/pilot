@@ -122,7 +122,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	r.Use(middleware.SecurityHeaders)
 	// 1 MiB, except the database restore upload, which limits itself.
 	r.Use(middleware.MaxRequestBodySize(1<<20, restorePath))
-	r.Use(beaconlog.RequestLogger(cfg.Logger, beaconlog.RequestOptions{}))
+	r.Use(beaconlog.RequestLogger(cfg.Logger, beaconlog.RequestOptions{Changes: true}))
 	// Outside Recovery, so the 500 a panic becomes is counted.
 	r.Use(cfg.Metrics.Middleware)
 	r.Use(middleware.Recovery(cfg.Logger))
@@ -148,7 +148,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	// default) a request from a local address. Auth is
 	// attached per route rather than by path prefix so nothing can route
 	// around it.
-	protected := r.With(gate.Middleware)
+	protected := r.With(gate.Middleware, logCaller(gate))
 
 	// Metrics for Prometheus, behind the gate like everything else: the
 	// figures describe the library and name the indexers in use. A scraper
@@ -296,7 +296,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		if cfg.Scheduler != nil {
 			scan = func() { _ = cfg.Scheduler.RunNow(context.Background(), "library_scan") }
 		}
-		v1.RegisterUnmappedFolderRoutes(humaAPI, cfg.UnmappedService, scan, cfg.Logger)
+		v1.RegisterUnmappedFolderRoutes(humaAPI, cfg.UnmappedService, scan)
 	}
 	if cfg.SeriesBulkService != nil {
 		v1.RegisterSeriesBulkRoutes(humaAPI, cfg.SeriesBulkService)
@@ -358,4 +358,32 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	r.Handle("/*", web.ServeStatic())
 
 	return r
+}
+
+// logCaller puts what kind of caller made the request on its log lines:
+// api_key, session, or local for one let in by its address. Never who.
+func logCaller(gate *auth.Auth) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := beaconlog.With(r.Context(), "caller", callerKind(r.Context(), gate))
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// callerKind works out how a request the gate let in got in: with the API
+// key, or else by its address where that is enough, or else by a login.
+func callerKind(ctx context.Context, gate *auth.Auth) string {
+	if auth.ViaAPIKey(ctx) {
+		return "api_key"
+	}
+	switch gate.Settings().Mode() {
+	case auth.RequiredEverywhere:
+		return "session"
+	case auth.RequiredOutside:
+		if _, local := gate.CallerAddress(ctx); !local {
+			return "session"
+		}
+	}
+	return "local"
 }

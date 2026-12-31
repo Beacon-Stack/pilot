@@ -138,6 +138,7 @@ func RegisterQualityProfileRoutes(api huma.API, qualitySvc *quality.Service) {
 		if err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to create quality profile", err)
 		}
+		logChange(ctx, "quality profile created", "quality_profile_id", p.ID, "quality_profile", p.Name)
 		return &qualityProfileOutput{Body: profileToBody(p)}, nil
 	})
 
@@ -183,6 +184,7 @@ func RegisterQualityProfileRoutes(api huma.API, qualitySvc *quality.Service) {
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to update quality profile", err)
 		}
+		logChange(ctx, "quality profile changed", "quality_profile_id", p.ID, "quality_profile", p.Name)
 		return &qualityProfileOutput{Body: profileToBody(p)}, nil
 	})
 
@@ -201,6 +203,7 @@ func RegisterQualityProfileRoutes(api huma.API, qualitySvc *quality.Service) {
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to detach quality profile", err)
 		}
+		logChange(ctx, "quality profile detached from Pulse", "quality_profile_id", input.ID)
 		return &qualityProfileDeleteOutput{}, nil
 	})
 
@@ -213,6 +216,7 @@ func RegisterQualityProfileRoutes(api huma.API, qualitySvc *quality.Service) {
 		Tags:          []string{"Quality Profiles"},
 		DefaultStatus: http.StatusNoContent,
 	}, func(ctx context.Context, input *qualityProfileDeleteInput) (*qualityProfileDeleteOutput, error) {
+		old, _ := qualitySvc.Get(ctx, input.ID) // for its name in the log
 		if err := qualitySvc.Delete(ctx, input.ID); err != nil {
 			if errors.Is(err, quality.ErrNotFound) {
 				return nil, huma.Error404NotFound("quality profile not found")
@@ -222,6 +226,7 @@ func RegisterQualityProfileRoutes(api huma.API, qualitySvc *quality.Service) {
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to delete quality profile", err)
 		}
+		logChange(ctx, "quality profile deleted", "quality_profile_id", input.ID, "quality_profile", old.Name)
 		return &qualityProfileDeleteOutput{}, nil
 	})
 }

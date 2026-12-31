@@ -129,6 +129,7 @@ func RegisterMediaManagementRoutes(api huma.API, svc *mediamanagement.Service) {
 		if err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to update media management settings", err)
 		}
+		logChange(ctx, "media management settings changed", "settings", updated)
 		return &mediaManagementOutput{Body: settingsToBody(updated)}, nil
 	})
 }

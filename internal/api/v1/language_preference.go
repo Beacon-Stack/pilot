@@ -65,6 +65,7 @@ func RegisterLanguageRoutes(api huma.API, q db.Querier) {
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to save the language preference", err)
 		}
+		logChange(ctx, "language preference changed", "languages", p.Languages)
 		return languagePreferenceResponse(p), nil
 	})
 }

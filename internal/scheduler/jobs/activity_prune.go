@@ -17,7 +17,7 @@ func ActivityPrune(svc *activity.Service, logger *slog.Logger) scheduler.Job {
 		Fn: func(ctx context.Context) {
 			if err := svc.Prune(ctx, 30*24*time.Hour); err != nil {
 				scheduler.Fail(ctx)
-				logger.Warn("activity prune failed", "error", err)
+				logger.ErrorContext(ctx, "activity prune failed", "error", err)
 			}
 		},
 	}

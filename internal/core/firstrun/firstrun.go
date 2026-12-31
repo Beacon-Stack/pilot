@@ -73,7 +73,7 @@ func Run(ctx context.Context, profiles profileStore, libraries libraryStore, opt
 				defaultProfileID = p.ID
 			}
 		}
-		logger.Info("first run: created default quality profiles", "count", len(DefaultProfiles()))
+		logger.InfoContext(ctx, "first run: created default quality profiles", "count", len(DefaultProfiles()))
 	} else {
 		defaultProfileID = existingProfiles[0].ID
 		for _, p := range existingProfiles {
@@ -92,12 +92,12 @@ func Run(ctx context.Context, profiles profileStore, libraries libraryStore, opt
 	}
 	root := pickLibraryPath(paths)
 	if root == "" {
-		logger.Info("first run: no media folder found, add a library in Settings → Libraries",
+		logger.InfoContext(ctx, "first run: no media folder found, add a library in Settings → Libraries",
 			"looked_for", paths)
 		return nil
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
-		logger.Warn("first run: could not create the default library folder; add a library in Settings → Libraries",
+		logger.WarnContext(ctx, "first run: could not create the default library folder; add a library in Settings → Libraries",
 			"path", root, "uid", os.Getuid(), "gid", os.Getgid(), "error", err)
 		return nil
 	}
@@ -108,7 +108,7 @@ func Run(ctx context.Context, profiles profileStore, libraries libraryStore, opt
 	}); err != nil {
 		return fmt.Errorf("creating default library: %w", err)
 	}
-	logger.Info("first run: created default TV library", "path", root)
+	logger.InfoContext(ctx, "first run: created default TV library", "path", root)
 	return nil
 }
 

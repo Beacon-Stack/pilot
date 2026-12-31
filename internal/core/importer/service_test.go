@@ -97,7 +97,7 @@ func newOutcomeSvc(q db.Querier) *Service {
 	return &Service{
 		q:         q,
 		logger:    slog.New(slog.DiscardHandler),
-		blocklist: blocklist.NewService(q),
+		blocklist: blocklist.NewService(q, nil),
 	}
 }
 

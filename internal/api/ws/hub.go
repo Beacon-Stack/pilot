@@ -87,14 +87,14 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.clients[send] = struct{}{}
 	h.mu.Unlock()
 
-	h.logger.Info("ws: client connected", "remote", r.RemoteAddr)
+	h.logger.Debug("ws: client connected", "remote", r.RemoteAddr)
 
 	defer func() {
 		h.mu.Lock()
 		delete(h.clients, send)
 		h.mu.Unlock()
 		close(send)
-		h.logger.Info("ws: client disconnected", "remote", r.RemoteAddr)
+		h.logger.Debug("ws: client disconnected", "remote", r.RemoteAddr)
 	}()
 
 	// readPump discards incoming frames and unblocks when the client closes.

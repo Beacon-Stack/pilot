@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 
 	"github.com/beacon-stack/pilot/internal/events"
+	"github.com/beacon-stack/pilot/internal/failing"
 	"github.com/beacon-stack/pilot/internal/registry"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 )
@@ -54,16 +56,21 @@ type UpdateRequest = CreateRequest
 
 // Service manages download client configuration and release submission.
 type Service struct {
-	q     db.Querier
-	reg   *registry.Registry
-	bus   *events.Bus
-	cache sync.Map               // config ID → plugin.DownloadClient
-	adds  *prometheus.CounterVec // nil until Instrument
+	q       db.Querier
+	reg     *registry.Registry
+	bus     *events.Bus
+	cache   sync.Map               // config ID → plugin.DownloadClient
+	adds    *prometheus.CounterVec // nil until Instrument
+	logger  *slog.Logger
+	failing *failing.Tracker // protocols no client takes
 }
 
-// NewService creates a new Service.
-func NewService(q db.Querier, reg *registry.Registry, bus *events.Bus) *Service {
-	return &Service{q: q, reg: reg, bus: bus}
+// NewService creates a new Service. A nil logger means slog.Default().
+func NewService(q db.Querier, reg *registry.Registry, bus *events.Bus, logger *slog.Logger) *Service {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Service{q: q, reg: reg, bus: bus, logger: logger, failing: failing.New(logger)}
 }
 
 // cachedClient returns a cached or freshly-created download client for the
@@ -236,17 +243,28 @@ func (s *Service) Add(ctx context.Context, r plugin.Release, allowedIDs []string
 		cfg := rowToConfig(row)
 		client, err := s.cachedClient(cfg.Kind, cfg.ID, cfg.Settings)
 		if err != nil {
+			s.logger.ErrorContext(ctx, "download client could not be set up", "client", cfg.Name, "client_id", cfg.ID, "release", r.Title, "error", err)
 			return "", "", fmt.Errorf("initialising download client %q (%s): %w", cfg.Name, cfg.Kind, err)
 		}
 		if client.Protocol() != r.Protocol {
 			continue
 		}
 
+		start := time.Now()
 		itemID, err := client.Add(ctx, r)
 		s.countAdd(cfg.ID, err)
+		line := []any{"client", cfg.Name, "client_id", cfg.ID, "kind", cfg.Kind, "release", r.Title, "duration_ms", time.Since(start).Milliseconds()}
 		if err != nil {
+			level := slog.LevelWarn
+			if failing.Refused(err) {
+				level = slog.LevelError
+			}
+			s.logger.Log(ctx, level, "download client did not take the release", append(line, "error", err)...)
 			return "", "", fmt.Errorf("adding release to %q (%s): %w", cfg.Name, cfg.Kind, err)
 		}
+
+		s.failing.OK(ctx, string(r.Protocol), "a download client takes this protocol now", "protocol", r.Protocol)
+		s.logger.InfoContext(ctx, "release sent to download client", append(line, "item_id", itemID)...)
 
 		if s.bus != nil {
 			s.bus.Publish(ctx, events.Event{
@@ -261,6 +279,7 @@ func (s *Service) Add(ctx context.Context, r plugin.Release, allowedIDs []string
 		return cfg.ID, itemID, nil
 	}
 
+	s.failing.Failed(ctx, string(r.Protocol), ErrNoCompatibleClient, "no download client can take the release", "release", r.Title, "protocol", r.Protocol)
 	return "", "", ErrNoCompatibleClient
 }
 

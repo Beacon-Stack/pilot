@@ -101,6 +101,7 @@ func RegisterQualityDefinitionRoutes(api huma.API, svc *quality.DefinitionServic
 		if err := svc.BulkUpdate(ctx, updates); err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to update quality definitions", err)
 		}
+		logChange(ctx, "quality definitions changed", "count", len(updates))
 		return &qualityDefinitionBulkUpdateOutput{}, nil
 	})
 }

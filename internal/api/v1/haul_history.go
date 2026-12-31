@@ -24,6 +24,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/importer"
 	"github.com/beacon-stack/pilot/internal/core/remotepath"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/grablog"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 	"github.com/beacon-stack/pilot/plugins/downloaders/haul"
 )
@@ -252,6 +253,7 @@ func RegisterHaulHistoryRoutes(api huma.API, q db.Querier, downloaderSvc *downlo
 		if err != nil {
 			return nil, huma.Error404NotFound("grab not found")
 		}
+		ctx = grablog.With(ctx, grab)
 		if msg := validateReimportGrab(grab); msg != "" {
 			return nil, huma.Error409Conflict(msg)
 		}

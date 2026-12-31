@@ -123,6 +123,7 @@ func RegisterRemovalRequestRoutes(api huma.API, svc *removal.Service) {
 		if err != nil {
 			return nil, removalError(err, "mark the file")
 		}
+		logChange(ctx, "file marked for removal", "removal_id", r.ID, "path", in.Body.Path, "reason", in.Body.Reason, "requested_by", in.Body.RequestedBy)
 		return &removalRequestOutput{Body: toRemovalRequestBody(r)}, nil
 	})
 
@@ -177,6 +178,7 @@ func RegisterRemovalRequestRoutes(api huma.API, svc *removal.Service) {
 		if err != nil {
 			return nil, removalError(err, "remove the file")
 		}
+		logChange(ctx, "file removal approved", "removal_id", r.ID, "path", r.Path)
 		return &removalRequestOutput{Body: toRemovalRequestBody(r)}, nil
 	})
 
@@ -194,6 +196,7 @@ func RegisterRemovalRequestRoutes(api huma.API, svc *removal.Service) {
 		if err != nil {
 			return nil, removalError(err, "read the removal request")
 		}
+		logChange(ctx, "file removal dismissed", "removal_id", r.ID, "path", r.Path)
 		return &removalRequestOutput{Body: toRemovalRequestBody(r)}, nil
 	})
 

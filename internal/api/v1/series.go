@@ -534,6 +534,7 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 		Summary:     "Update a series",
 		Tags:        []string{"Series"},
 	}, func(ctx context.Context, input *updateSeriesInput) (*seriesOutput, error) {
+		before, _ := showSvc.Get(ctx, input.ID)
 		s, err := showSvc.Update(ctx, input.ID, show.UpdateRequest{
 			Title:             input.Body.Title,
 			Monitored:         input.Body.Monitored,
@@ -546,6 +547,7 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 		if err != nil {
 			return nil, mapShowError(err, "series")
 		}
+		logSeriesEdit(ctx, before, s)
 		b := seriesToBody(s)
 		setSeriesAvailability(ctx, avail, []show.Series{s}, []*seriesBody{b})
 		return &seriesOutput{Body: b}, nil
@@ -574,6 +576,7 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 		if err != nil {
 			return nil, mapShowError(err, "series")
 		}
+		logChange(ctx, "series refreshed", "series_id", s.ID, "title", s.Title)
 		b := seriesToBody(s)
 		setSeriesAvailability(ctx, avail, []show.Series{s}, []*seriesBody{b})
 		return &seriesOutput{Body: b}, nil
@@ -612,9 +615,11 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 		Tags:          []string{"Series"},
 		DefaultStatus: http.StatusNoContent,
 	}, func(ctx context.Context, input *deleteSeriesInput) (*seriesDeleteOutput, error) {
+		old, _ := showSvc.Get(ctx, input.ID) // for its title in the log
 		if err := showSvc.Delete(ctx, input.ID); err != nil {
 			return nil, mapShowError(err, "series")
 		}
+		logChange(ctx, "series deleted", "series_id", input.ID, "title", old.Title)
 		return &seriesDeleteOutput{}, nil
 	})
 
@@ -713,6 +718,7 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to end the episode's hold", err)
 		}
+		logChange(ctx, "episode hold ended", "series_id", ep.SeriesID, "episode_id", ep.ID, "season", ep.SeasonNumber, "episode", ep.EpisodeNumber)
 		b := episodeToBody(ep)
 		if sr, err := showSvc.Get(ctx, ep.SeriesID); err == nil {
 			setEpisodeAvailability(ctx, avail, sr, []show.Episode{ep}, []*episodeBody{b})
@@ -731,6 +737,9 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 		if err := showSvc.UpdateEpisodeMonitored(ctx, input.ID, input.Body.Monitored); err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to update episode", err)
 		}
+		ep, _ := showSvc.GetEpisode(ctx, input.ID) // for the log
+		logChange(ctx, "episode monitoring changed", "series_id", ep.SeriesID, "episode_id", input.ID,
+			"season", ep.SeasonNumber, "episode", ep.EpisodeNumber, "monitored", input.Body.Monitored)
 		// Huma requires a Body; return a minimal acknowledgement with the ID.
 		return &episodeOutput{Body: &episodeBody{ID: input.ID, Monitored: input.Body.Monitored}}, nil
 	})
@@ -746,6 +755,11 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 		if err := showSvc.UpdateSeasonMonitored(ctx, input.ID, input.Body.Monitored); err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to update season", err)
 		}
+		about := []any{"season_id", input.ID, "monitored", input.Body.Monitored}
+		if eps, err := showSvc.GetEpisodes(ctx, input.ID); err == nil && len(eps) > 0 {
+			about = append(about, "series_id", eps[0].SeriesID, "season", eps[0].SeasonNumber, "episodes", len(eps))
+		}
+		logChange(ctx, "season monitoring changed", about...)
 		return &seasonOutput{Body: &seasonBody{ID: input.ID, Monitored: input.Body.Monitored}}, nil
 	})
 
@@ -791,6 +805,7 @@ func RegisterSeriesRoutes(api huma.API, showSvc *show.Service, avail seriesAvail
 		if err := showSvc.SetCourMonitored(ctx, input.ID, input.TVDBSeason, input.Body.Monitored); err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to update cour monitored", err)
 		}
+		logChange(ctx, "cour monitoring changed", "series_id", input.ID, "tvdb_season", input.TVDBSeason, "monitored", input.Body.Monitored)
 		return &courMonitoredOutput{Body: &courBody{
 			TVDBSeason: input.TVDBSeason,
 			Monitored:  input.Body.Monitored,

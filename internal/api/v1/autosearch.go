@@ -10,16 +10,20 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
 	"github.com/beacon-stack/pilot/internal/core/blocklist"
 	"github.com/beacon-stack/pilot/internal/core/dbutil"
 	"github.com/beacon-stack/pilot/internal/core/decision"
 	"github.com/beacon-stack/pilot/internal/core/downloader"
 	"github.com/beacon-stack/pilot/internal/core/indexer"
 	"github.com/beacon-stack/pilot/internal/core/quality"
+	"github.com/beacon-stack/pilot/internal/core/searchlog"
 	"github.com/beacon-stack/pilot/internal/core/seedcheck"
 	"github.com/beacon-stack/pilot/internal/core/show"
 	"github.com/beacon-stack/pilot/internal/core/wanted"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/grablog"
 	"github.com/beacon-stack/pilot/internal/parser"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 )
@@ -40,6 +44,14 @@ func uncheckedSeeds(r indexer.SearchResult) int {
 		return 0
 	}
 	return r.ListedSeeds()
+}
+
+// episodeRef is an episode id for a log context, nil when there is none.
+func episodeRef(id string) *string {
+	if id == "" {
+		return nil
+	}
+	return &id
 }
 
 type autoSearchDeps struct {
@@ -218,9 +230,19 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 		source = "auto_search"
 	}
 
+	why := searchlog.Automatic
+	if p.Asked {
+		why = searchlog.Manual
+	}
+	ctx = searchlog.Because(ctx, why)
+	season := int64(p.Season)
+	ctx = grablog.For(ctx, p.SeriesID, episodeRef(p.EpisodeID), &season)
+	logger := beaconlog.Component(slog.Default(), "search")
+
 	if skip, err := checkHolds(ctx, showSvc, p); err != nil {
 		return nil, huma.NewError(http.StatusInternalServerError, "failed to check the episode's hold", err)
 	} else if skip != nil {
+		logger.InfoContext(ctx, "search skipped", "season", p.Season, "episode", p.Episode, "reason", skip.Reason)
 		return skip, nil
 	}
 
@@ -232,13 +254,34 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 		return nil, huma.NewError(http.StatusInternalServerError, "failed to get series", err)
 	}
 
+	tally := searchlog.Start(logger)
+	var searchErr error
+	// finish logs the search: what it was for, and what came of it.
+	finish := func(res *autoSearchResultBody) *autoSearchResultBody {
+		reason := res.Reason
+		if searchErr != nil && reason == searchErr.Error() {
+			reason = "no results, and some indexers failed" // the line names them
+		}
+		tally.Finish(ctx, "series", series.Title, "season", p.Season, "episode", p.Episode,
+			"result", res.Result, "release", res.ReleaseTitle, "reason", reason)
+		return res
+	}
+	if p.Asked {
+		logChange(ctx, "manual search started", "series", series.Title, "season", p.Season, "episode", p.Episode)
+	}
+
 	absoluteEp, tvdbToAbs := episodeContext(ctx, showSvc, series, p.Season, p.Episode)
 	groups := searchPlan(series, p.Season, p.Episode, absoluteEp, series.SeriesType == "anime")
-	snap, searchErr := indexerSvc.SearchStream(ctx, groups, nil)
+	var snap indexer.Snapshot
+	snap, searchErr = indexerSvc.SearchStream(ctx, groups, nil)
 
 	// Filter results to only include the requested series and season/episode.
+	tally.Found(len(snap.Results), snap.Outcomes)
 	results := filterByEpisode(snap.Results, series.Title, series.AlternateTitles, p.Season, p.Episode, absoluteEp, tvdbToAbs)
+	tally.RejectMissing(ctx, snap.Results, results, "wrong_series_or_episode")
+	matching := results
 	results = filterPacks(results, p.Packs)
+	tally.RejectMissing(ctx, matching, results, "pack_or_single_not_wanted")
 
 	// Check the best-ranked releases' seed counts with trackers (through
 	// Haul), so a release whose seeders have gone is tagged and skipped.
@@ -247,9 +290,9 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 		asked, answered, vErr := seedcheck.NewService(deps.DownloaderSvc).VerifyResults(ctx, indexerSvc, results, maxAutoSeedChecks, nil)
 		switch {
 		case vErr != nil && !errors.Is(vErr, seedcheck.ErrUnavailable):
-			slog.Warn("auto-search: seed check failed, using the indexers' counts", "series_id", p.SeriesID, "error", vErr)
+			logger.WarnContext(ctx, "auto-search: seed check failed, using the indexers' counts", "error", vErr)
 		case vErr == nil && asked > 0:
-			slog.Info("auto-search: checked seed counts with trackers", "series_id", p.SeriesID, "asked", asked, "answered", answered)
+			logger.DebugContext(ctx, "auto-search: checked seed counts with trackers", "asked", asked, "answered", answered)
 		}
 	}
 
@@ -283,10 +326,10 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 		if searchErr != nil {
 			reason = searchErr.Error()
 		}
-		return &autoSearchResultBody{
+		return finish(&autoSearchResultBody{
 			Result: "no_match",
 			Reason: reason,
-		}, nil
+		}), nil
 	}
 
 	// Auto-search honors the per-indexer min_seeders filter and the
@@ -305,17 +348,21 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 	var viable []indexer.SearchResult
 	for _, r := range results {
 		if len(r.FilterReasons) > 0 {
+			tally.Reject(ctx, r, r.FilterReasons[0])
 			continue
 		}
 		if current != nil {
-			if ok, _ := decision.Evaluate(r.Quality, current, profile); !ok {
+			if ok, why := decision.Evaluate(r.Quality, current, profile); !ok {
+				tally.Reject(ctx, r, why)
 				continue
 			}
 		}
 		if blocked[r.GUID] {
+			tally.Reject(ctx, r, "blocklisted")
 			continue
 		}
 		if p.Replaces != nil && isReplaced(p.Replaces, r.GUID, r.Title, resultHash(r.DownloadURL)) {
+			tally.Reject(ctx, r, "release_being_replaced")
 			continue
 		}
 		viable = append(viable, r)
@@ -326,10 +373,10 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 		if current != nil {
 			reason = fmt.Sprintf("found %d results but none is an upgrade over the current %s file", len(results), current.Name)
 		}
-		return &autoSearchResultBody{
+		return finish(&autoSearchResultBody{
 			Result: "no_match",
 			Reason: reason,
-		}, nil
+		}), nil
 	}
 
 	// A caller that stopped waiting was told nothing came of this; with a
@@ -343,10 +390,11 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 
 	best, ok := pickUnblocked(ctx, blocklistSvc, viable)
 	if !ok {
-		return &autoSearchResultBody{
+		tally.RejectMissing(ctx, viable, nil, "blocklisted")
+		return finish(&autoSearchResultBody{
 			Result: "no_match",
 			Reason: fmt.Sprintf("found %d results but all were filtered (below min_seeders or on blocklist)", len(results)),
-		}, nil
+		}), nil
 	}
 
 	// Look up series for TMDB id + title (used by Haul's history
@@ -391,8 +439,10 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 		UncheckedSeeds: uncheckedSeeds(best),
 	})
 	if err != nil {
+		logger.ErrorContext(ctx, "grab could not be recorded", "release", release.Title, "error", err)
 		return nil, huma.NewError(http.StatusInternalServerError, "failed to record grab", err)
 	}
+	ctx = grablog.With(ctx, row)
 
 	// Submit to download client.
 	if downloaderSvc != nil {
@@ -405,21 +455,21 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 			// nilerr: we intentionally return the rejection as a
 			// structured "no_match" body instead of a 500 so the UI
 			// can show the user why the grab failed.
-			return &autoSearchResultBody{ //nolint:nilerr
+			return finish(&autoSearchResultBody{ //nolint:nilerr
 				Result:       "no_match",
 				ReleaseTitle: best.Title,
 				Reason:       "download client rejected: " + addErr.Error(),
-			}, nil
+			}), nil
 		}
 		if p.Replaces != nil && itemID != "" && strings.EqualFold(itemID, dbutil.NullStringValue(p.Replaces.ClientItemID)) {
 			// A .torrent link hides its info hash until it is added. This
 			// one is the stalled torrent itself, so the client still has
 			// one torrent, and removing the "old" one would lose both.
 			_ = indexerSvc.UpdateGrabStatus(ctx, row.ID, "failed")
-			return &autoSearchResultBody{
+			return finish(&autoSearchResultBody{
 				Result: "no_match",
 				Reason: "the best other release turned out to be the same torrent",
-			}, nil
+			}), nil
 		}
 		_ = indexerSvc.UpdateGrabDownloadClient(ctx, db.UpdateGrabDownloadClientParams{
 			ID:               row.ID,
@@ -431,8 +481,8 @@ func runAutoSearchAndGrab(ctx context.Context, deps autoSearchDeps, p autoSearch
 		}
 	}
 
-	return &autoSearchResultBody{
+	return finish(&autoSearchResultBody{
 		Result:       "grabbed",
 		ReleaseTitle: best.Title,
-	}, nil
+	}), nil
 }

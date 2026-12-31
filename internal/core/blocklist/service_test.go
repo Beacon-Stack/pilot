@@ -122,7 +122,7 @@ func (m *mockQuerier) CountRecentStallsForEpisode(ctx context.Context, arg db.Co
 
 func TestAddFromStall_RoundTrip(t *testing.T) {
 	mock := newMock()
-	svc := NewService(mock)
+	svc := NewService(mock, nil)
 	ctx := context.Background()
 
 	err := svc.AddFromStall(ctx, StallEntry{
@@ -164,7 +164,7 @@ func TestAddFromStall_RoundTrip(t *testing.T) {
 
 func TestAddFromStall_DuplicateIsIdempotent(t *testing.T) {
 	mock := newMock()
-	svc := NewService(mock)
+	svc := NewService(mock, nil)
 	ctx := context.Background()
 
 	entry := StallEntry{
@@ -186,7 +186,7 @@ func TestAddFromStall_DuplicateIsIdempotent(t *testing.T) {
 
 func TestRemoveByGUID(t *testing.T) {
 	mock := newMock()
-	svc := NewService(mock)
+	svc := NewService(mock, nil)
 	ctx := context.Background()
 
 	_ = svc.AddFromStall(ctx, StallEntry{
@@ -208,7 +208,7 @@ func TestRemoveByGUID(t *testing.T) {
 
 func TestCountRecentStalls_PerEpisode(t *testing.T) {
 	mock := newMock()
-	svc := NewService(mock)
+	svc := NewService(mock, nil)
 	ctx := context.Background()
 
 	// Simulate 2 stalls for (series-1, ep-1)
@@ -240,7 +240,7 @@ func TestCountRecentStalls_PerEpisode(t *testing.T) {
 
 func TestAddFromStall_SetsReasonExplicitly(t *testing.T) {
 	mock := newMock()
-	svc := NewService(mock)
+	svc := NewService(mock, nil)
 
 	err := svc.AddFromStall(context.Background(), StallEntry{
 		SeriesID:    "s",
@@ -263,7 +263,7 @@ func TestAddFromStall_SetsReasonExplicitly(t *testing.T) {
 // preserve the info hash for two-keyed dedup of re-listed fakes.
 func TestAddFromImportFailure_SetsReasonAndInfoHash(t *testing.T) {
 	mock := newMock()
-	svc := NewService(mock)
+	svc := NewService(mock, nil)
 
 	err := svc.AddFromImportFailure(context.Background(), StallEntry{
 		SeriesID:    "s",
@@ -287,7 +287,7 @@ func TestAddFromImportFailure_SetsReasonAndInfoHash(t *testing.T) {
 
 func TestAdd_SetsUserMarkedReason(t *testing.T) {
 	mock := newMock()
-	svc := NewService(mock)
+	svc := NewService(mock, nil)
 
 	err := svc.Add(context.Background(), "series-1", "ep-1", "guid", "title", "idx", "torrent", 1000, "note")
 	if err != nil {

@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/beacon-stack/pilot/internal/core/dbutil"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/failing"
 	"github.com/beacon-stack/pilot/internal/registry"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 )
@@ -46,12 +48,17 @@ type UpdateRequest = CreateRequest
 type Service struct {
 	q   db.Querier
 	reg *registry.Registry
+
+	failing *failing.Tracker // nil until SetLogger
 }
 
 // NewService creates a new Service.
 func NewService(q db.Querier, reg *registry.Registry) *Service {
 	return &Service{q: q, reg: reg}
 }
+
+// SetLogger makes the service log a media server it has to skip.
+func (s *Service) SetLogger(logger *slog.Logger) { s.failing = failing.New(logger) }
 
 // Create persists a new media server configuration.
 func (s *Service) Create(ctx context.Context, req CreateRequest) (Config, error) {
@@ -178,8 +185,10 @@ func (s *Service) ShowListers(ctx context.Context) ([]plugin.ShowLister, error) 
 		}
 		ms, err := s.reg.NewMediaServer(cfg.Kind, cfg.Settings)
 		if err != nil {
+			s.failing.Failed(ctx, cfg.ID, err, "media server skipped: its settings don't work", "media_server", cfg.Name, "media_server_id", cfg.ID)
 			continue
 		}
+		s.failing.OK(ctx, cfg.ID, "media server settings work again", "media_server", cfg.Name, "media_server_id", cfg.ID)
 		if lister, ok := ms.(plugin.ShowLister); ok {
 			out = append(out, lister)
 		}

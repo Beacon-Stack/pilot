@@ -17,7 +17,7 @@ func StatsSnapshot(statsSvc *stats.Service, logger *slog.Logger) scheduler.Job {
 		Fn: func(ctx context.Context) {
 			if err := statsSvc.Snapshot(ctx); err != nil {
 				scheduler.Fail(ctx)
-				logger.Warn("stats snapshot failed", "error", err)
+				logger.ErrorContext(ctx, "stats snapshot failed", "error", err)
 			}
 		},
 	}

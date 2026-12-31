@@ -80,13 +80,13 @@ func (s *Service) Recycle(ctx context.Context, path, libraryRoot string) (string
 	if within(bin, path) {
 		return "", fmt.Errorf("%s is already in the recycle bin", path)
 	}
-	return s.moveToBin(bin, path, libraryRoot)
+	return s.moveToBin(ctx, bin, path, libraryRoot)
 }
 
 // Restore moves a recycled file at binPath back to dest. It never
 // replaces anything: when dest exists it returns ErrTaken and leaves both
 // files alone. Missing folders above dest are created.
-func (s *Service) Restore(binPath, dest string) error {
+func (s *Service) Restore(ctx context.Context, binPath, dest string) error {
 	info, err := os.Lstat(binPath)
 	if err != nil {
 		return err
@@ -105,7 +105,7 @@ func (s *Service) Restore(binPath, dest string) error {
 	if err := s.moveNoReplace(binPath, dest); err != nil {
 		return err
 	}
-	s.logger.Info("restored file from the recycle bin", "from", binPath, "to", dest)
+	s.logger.InfoContext(ctx, "restored file from the recycle bin", "from", binPath, "to", dest)
 	return nil
 }
 
@@ -130,9 +130,10 @@ func (s *Service) Delete(ctx context.Context, path, libraryRoot string) (string,
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
+		s.logger.InfoContext(ctx, "deleted file permanently", "path", path)
 		return "", nil
 	}
-	return s.moveToBin(bin, path, libraryRoot)
+	return s.moveToBin(ctx, bin, path, libraryRoot)
 }
 
 // Preserve moves the file at path into the recycle bin when one is set,
@@ -152,10 +153,10 @@ func (s *Service) Preserve(ctx context.Context, path, libraryRoot string) (strin
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
-	return s.moveToBin(bin, path, libraryRoot)
+	return s.moveToBin(ctx, bin, path, libraryRoot)
 }
 
-func (s *Service) moveToBin(bin, path, libraryRoot string) (string, error) {
+func (s *Service) moveToBin(ctx context.Context, bin, path, libraryRoot string) (string, error) {
 	rel := filepath.Base(path)
 	if libraryRoot != "" && within(libraryRoot, path) {
 		if r, err := filepath.Rel(libraryRoot, path); err == nil {
@@ -172,7 +173,7 @@ func (s *Service) moveToBin(bin, path, libraryRoot string) (string, error) {
 	// The cleanup period counts from when the file was recycled.
 	now := s.now()
 	_ = os.Chtimes(dest, now, now)
-	s.logger.Info("recycled file", "path", path, "recycled_to", dest)
+	s.logger.InfoContext(ctx, "recycled file", "path", path, "recycled_to", dest)
 	return dest, nil
 }
 
@@ -188,7 +189,7 @@ func (s *Service) Cleanup(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	cutoff := s.now().Add(-time.Duration(st.RecycleBinCleanupDays) * 24 * time.Hour)
-	return s.clear(st.RecycleBinPath, func(info fs.FileInfo) bool { return info.ModTime().Before(cutoff) })
+	return s.clear(ctx, st.RecycleBinPath, func(info fs.FileInfo) bool { return info.ModTime().Before(cutoff) })
 }
 
 // Empty deletes everything in the recycle bin. It returns how many files
@@ -201,10 +202,10 @@ func (s *Service) Empty(ctx context.Context) (int, error) {
 	if strings.TrimSpace(st.RecycleBinPath) == "" {
 		return 0, nil
 	}
-	return s.clear(st.RecycleBinPath, func(fs.FileInfo) bool { return true })
+	return s.clear(ctx, st.RecycleBinPath, func(fs.FileInfo) bool { return true })
 }
 
-func (s *Service) clear(bin string, del func(fs.FileInfo) bool) (int, error) {
+func (s *Service) clear(ctx context.Context, bin string, del func(fs.FileInfo) bool) (int, error) {
 	bin = filepath.Clean(bin)
 	if _, err := os.Stat(bin); errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
@@ -248,7 +249,7 @@ func (s *Service) clear(bin string, del func(fs.FileInfo) bool) (int, error) {
 		_ = os.Remove(d) // fails, harmlessly, when not empty
 	}
 	if n > 0 {
-		s.logger.Info("recycle bin cleaned", "files_deleted", n)
+		s.logger.InfoContext(ctx, "recycle bin cleaned", "files_deleted", n)
 	}
 	return n, errors.Join(errs...)
 }

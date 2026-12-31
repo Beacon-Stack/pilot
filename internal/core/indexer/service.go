@@ -18,6 +18,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/dbutil"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/events"
+	"github.com/beacon-stack/pilot/internal/failing"
 	"github.com/beacon-stack/pilot/internal/ratelimit"
 	"github.com/beacon-stack/pilot/internal/registry"
 	"github.com/beacon-stack/pilot/pkg/plugin"
@@ -63,7 +64,8 @@ type Service struct {
 	health indexerHealth // recent outcomes per indexer; see struggleTimeout
 	// healthSaveMu serializes saveHealth.
 	healthSaveMu sync.Mutex
-	metrics      *searchMetrics // nil until Instrument
+	metrics      *searchMetrics   // nil until Instrument
+	failing      *failing.Tracker // which indexers are not answering, by id
 }
 
 // NewService creates a new Service. A nil logger falls back to slog.Default()
@@ -73,12 +75,13 @@ func NewService(q db.Querier, reg *registry.Registry, bus *events.Bus, rl *ratel
 		logger = slog.Default()
 	}
 	return &Service{
-		q:      q,
-		reg:    reg,
-		bus:    bus,
-		rl:     rl,
-		logger: logger,
-		sem:    make(chan struct{}, maxConcurrentIndexerSearches),
+		q:       q,
+		reg:     reg,
+		bus:     bus,
+		rl:      rl,
+		logger:  logger,
+		failing: failing.New(logger),
+		sem:     make(chan struct{}, maxConcurrentIndexerSearches),
 	}
 }
 

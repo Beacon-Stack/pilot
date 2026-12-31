@@ -16,6 +16,7 @@ import (
 	"github.com/beacon-stack/pulse/pkg/auth"
 
 	// Register indexer plugins so they self-register with registry.Default.
+	"github.com/beacon-stack/pilot/internal/redact"
 	_ "github.com/beacon-stack/pilot/plugins/indexers/newznab"
 	_ "github.com/beacon-stack/pilot/plugins/indexers/torznab"
 
@@ -134,8 +135,12 @@ func run() error {
 	// What /metrics serves. The logger is wrapped first, so every line
 	// written from here on is counted by level.
 	appMetrics := metrics.New(metrics.Options{App: "pilot", Version: version.Version, BuildTime: version.BuildTime})
-	logger = appMetrics.WrapLogger(logger)
-	slog.SetDefault(logger)
+	// Then every line is scrubbed of keys and of addresses that carry one.
+	base := redact.Logger(appMetrics.WrapLogger(logger))
+	slog.SetDefault(base)
+	// Each part of the app writes under its own name; CLAUDE.md lists them.
+	component := func(name string) *slog.Logger { return beaconlog.Component(base, name) }
+	logger = component("app")
 	defer logSystem.Close(context.Background())
 
 	if url := os.Getenv("BEACON_LOG_LOKI_URL"); url != "" {
@@ -207,12 +212,7 @@ func run() error {
 			logger.Info("API key generated and saved to config — stable across restarts")
 		}
 	} else {
-		key := cfg.Auth.APIKey.Value()
-		masked := key
-		if len(key) > 4 {
-			masked = key[:4] + "****"
-		}
-		logger.Info("API key loaded", "key_prefix", masked, "source", "config/env")
+		logger.Info("API key loaded", "source", "config/env")
 	}
 
 	// Who may use the app. Settings live in auth.json beside the database;
@@ -278,7 +278,7 @@ func run() error {
 	logger.Info("database migrations up to date")
 
 	// Event bus
-	bus := events.New(logger)
+	bus := events.New(component("events"))
 	appmetrics.CountEvents(bus, appMetrics.Registerer())
 	appMetrics.DB(database.SQL, "main")
 	metadataMetrics := apimetrics.New(appMetrics.Registerer())
@@ -288,7 +288,7 @@ func run() error {
 
 	qualitySvc := quality.NewService(queries, bus)
 	librarySvc := library.NewService(queries, bus)
-	if err := firstrun.Run(context.Background(), qualitySvc, librarySvc, firstrun.Options{}, logger); err != nil {
+	if err := firstrun.Run(context.Background(), qualitySvc, librarySvc, firstrun.Options{}, component("library")); err != nil {
 		logger.Warn("first-run defaults failed", "error", err)
 	}
 
@@ -304,7 +304,7 @@ func run() error {
 
 	var tmdbClient *tmdbtv.Client
 	if effectiveTMDBKey != "" {
-		tmdbClient = tmdbtv.New(effectiveTMDBKey, logger)
+		tmdbClient = tmdbtv.New(effectiveTMDBKey, component("metadata"))
 		tmdbClient.Instrument(metadataMetrics.For("tmdb"))
 		logger.Info("TMDB metadata client configured", "source", source)
 	} else {
@@ -328,16 +328,16 @@ func run() error {
 		// Beside the database: the config file's folder is unknown on a
 		// first start, before the file exists.
 		filepath.Join(filepath.Dir(cfg.Database.Path), "anime-list.xml"),
-		logger,
+		component("metadata"),
 	)
 
 	// Adapter: animelist.Service exposes its native Mapping type; the
 	// show.AnimeLookup interface uses show.CourBound (kept local to
 	// avoid show importing animelist). Convert at the boundary.
-	showSvc := show.NewService(queries, showMeta, animeLookupAdapter{animeListSvc}, bus, logger)
+	showSvc := show.NewService(queries, showMeta, animeLookupAdapter{animeListSvc}, bus, component("show"))
 
 	indexerRL := ratelimit.New()
-	indexerSvc := indexer.NewService(queries, registry.Default, bus, indexerRL, logger)
+	indexerSvc := indexer.NewService(queries, registry.Default, bus, indexerRL, component("indexer"))
 	indexerSvc.Instrument(appMetrics.Registerer())
 	// Which indexers keep missing, as of the last run, so the first
 	// searches after a restart don't wait the full timeout on them.
@@ -345,12 +345,13 @@ func run() error {
 		logger.Warn("starting with no indexer health", "error", err)
 	}
 
-	downloaderSvc := downloader.NewService(queries, registry.Default, bus)
+	downloaderSvc := downloader.NewService(queries, registry.Default, bus, component("downloader"))
 	downloaderSvc.Instrument(appMetrics.Registerer())
 	mediaServerSvc := mediaserver.NewService(queries, registry.Default)
-	blocklistSvc := blocklist.NewService(queries)
+	mediaServerSvc.SetLogger(component("mediaserver"))
+	blocklistSvc := blocklist.NewService(queries, component("blocklist"))
 	mediaManagementSvc := mediamanagement.NewService(queries)
-	recycleSvc := recyclebin.New(mediaManagementSvc, logger)
+	recycleSvc := recyclebin.New(mediaManagementSvc, component("recyclebin"))
 	showSvc.SetRecycler(recycleSvc)
 	// Files other apps (Atlas) mark for removal. A person decides; an
 	// approved file goes to the recycle bin, never deleted outright.
@@ -369,84 +370,83 @@ func run() error {
 		},
 		Bin:    recycleSvc,
 		Files:  showSvc,
-		Logger: logger,
+		Logger: component("removal"),
 	})
 	if err := removalSvc.ClearInterrupted(context.Background()); err != nil {
 		logger.Warn("could not clear removals interrupted by the last stop", "error", err)
 	}
 	qualityDefSvc := quality.NewDefinitionService(queries)
-	queueSvc := queue.NewService(queries, downloaderSvc, bus, logger)
+	queueSvc := queue.NewService(queries, downloaderSvc, bus, component("queue"))
 	queueSvc.SetSeedRecorder(indexerSvc)
 	// Failed downloads: blocklist + request a re-search (all clients).
-	queueSvc.SetFailureHandler(failedgrab.New(blocklistSvc, bus, logger))
+	queueSvc.SetFailureHandler(failedgrab.New(blocklistSvc, bus, component("queue")))
 	remotePathSvc := remotepath.NewService(queries)
 	queueSvc.SetPathMapper(remotePathSvc)
-	stallWatcher := stallwatcher.NewService(queries, blocklistSvc, downloaderSvc, bus, logger)
+	stallWatcher := stallwatcher.NewService(queries, blocklistSvc, downloaderSvc, bus, component("stallwatcher"))
 	stallWatcher.Instrument(appMetrics.Registerer())
 
-	importerSvc := importer.NewService(queries, bus, logger, mediaManagementSvc, animeListSvc, blocklistSvc)
+	importerSvc := importer.NewService(queries, bus, component("importer"), mediaManagementSvc, animeListSvc, blocklistSvc)
 	importerSvc.Instrument(appMetrics.Registerer())
 	importerSvc.Subscribe()
 
-	activitySvc := activity.NewService(queries, logger)
+	activitySvc := activity.NewService(queries, component("activity"))
 	activitySvc.Subscribe(bus)
 
 	statsSvc := stats.NewService(queries)
 
 	var traktClient *trakt.Client
 	if !cfg.Trakt.ClientID.IsEmpty() {
-		traktClient = trakt.New(cfg.Trakt.ClientID.Value(), logger)
+		traktClient = trakt.New(cfg.Trakt.ClientID.Value(), component("metadata"))
 		traktClient.Instrument(metadataMetrics.For("trakt"))
 	}
 
-	importListSvc := importlist.NewService(queries, registry.Default, showSvc, tmdbClient, traktClient, logger)
+	importListSvc := importlist.NewService(queries, registry.Default, showSvc, tmdbClient, traktClient, component("importlist"))
 	importListSvc.Instrument(appMetrics.Registerer())
 
 	sonarrImportSvc := sonarrimport.NewService(showSvc, qualitySvc, librarySvc, indexerSvc, downloaderSvc)
 
-	wsHub := ws.NewHub(logger)
+	wsHub := ws.NewHub(component("api"))
 	bus.Subscribe(wsHub.HandleEvent)
 	// Re-search after the stall watcher or failed-download handler
 	// blocklists a dead automatic grab.
-	bus.Subscribe(apiv1.NewAutoSearchRetryHandler(showSvc, indexerSvc, downloaderSvc, blocklistSvc, qualitySvc, logger))
+	bus.Subscribe(apiv1.NewAutoSearchRetryHandler(showSvc, indexerSvc, downloaderSvc, blocklistSvc, qualitySvc, component("search")))
 	// Search for episodes a metadata refresh found after they aired.
-	bus.Subscribe(apiv1.NewSearchRequestHandler(queries, showSvc, indexerSvc, downloaderSvc, blocklistSvc, qualitySvc, logger))
+	bus.Subscribe(apiv1.NewSearchRequestHandler(queries, showSvc, indexerSvc, downloaderSvc, blocklistSvc, qualitySvc, component("search")))
 
 	// Scheduler
-	sched := scheduler.New(logger)
-	sched.Add(jobs.QueuePoll(queueSvc, 30*time.Second, logger))
-	availabilitySvc := availability.NewService(mediaServerSvc, queueSvc, showSvc, logger)
+	sched := scheduler.New(component("scheduler"))
+	sched.Add(jobs.QueuePoll(queueSvc, 30*time.Second, component("queue")))
+	availabilitySvc := availability.NewService(mediaServerSvc, queueSvc, showSvc, component("mediaserver"))
 	availabilitySvc.Instrument(appMetrics.Registerer())
 	availabilitySvc.UseDisplaySettings(availability.NewDisplaySettings(queries))
-	sched.Add(jobs.AvailabilityRefresh(availabilitySvc, logger))
+	sched.Add(jobs.AvailabilityRefresh(availabilitySvc))
 	go func() {
 		// Read the media servers once at start so the first page load is right.
-		if err := availabilitySvc.Refresh(context.Background()); err != nil {
-			logger.Warn("availability: first refresh failed", "error", err)
-		}
+		_ = availabilitySvc.Refresh(context.Background()) // it logs its own failure
 	}()
 	unmappedSvc := unmapped.New(queries, showSvc)
-	sched.Add(jobs.LibraryScan(librarySvc, showSvc, unmappedSvc, queries, logger))
-	sched.Add(jobs.RSSSync(indexerSvc, queries, downloaderSvc, blocklistSvc, qualitySvc, logger))
-	sched.Add(jobs.DownloadCleanup(queries, downloaderSvc, blocklistSvc, logger))
-	sched.Add(jobs.RefreshMetadata(showSvc, logger))
-	sched.Add(jobs.StatsSnapshot(statsSvc, logger))
-	sched.Add(jobs.ImportListSync(importListSvc, logger))
-	sched.Add(jobs.ActivityPrune(activitySvc, logger))
-	sched.Add(jobs.FileExistenceReconciler(queries, bus, logger))
-	sched.Add(jobs.ImportRetry(importerSvc, logger))
+	sched.Add(jobs.LibraryScan(librarySvc, showSvc, unmappedSvc, queries, component("library")))
+	sched.Add(jobs.RSSSync(indexerSvc, queries, downloaderSvc, blocklistSvc, qualitySvc, component("search")))
+	sched.Add(jobs.DownloadCleanup(queries, downloaderSvc, blocklistSvc, component("downloader")))
+	sched.Add(jobs.RefreshMetadata(showSvc, component("show")))
+	sched.Add(jobs.StatsSnapshot(statsSvc, component("stats")))
+	sched.Add(jobs.ImportListSync(importListSvc))
+	sched.Add(jobs.ActivityPrune(activitySvc, component("activity")))
+	sched.Add(jobs.FileExistenceReconciler(queries, bus, component("importer")))
+	sched.Add(jobs.ImportRetry(importerSvc, component("importer")))
 	healthSvc := health.NewService(queries, downloaderSvc, indexerSvc)
+	healthSvc.SetLogger(component("health"))
 	var backupSvc *backup.Service
 	if cfg.Database.Path != "" {
 		backupSvc = backup.NewService(database.SQL, queries, cfg.Database.Path)
-		sched.Add(jobs.ScheduledBackup(backupSvc, logger))
+		sched.Add(jobs.ScheduledBackup(backupSvc, component("backup")))
 	}
 	sched.Add(jobs.HealthCheck(healthSvc))
-	sched.Add(jobs.RecycleBinCleanup(recycleSvc, logger))
+	sched.Add(jobs.RecycleBinCleanup(recycleSvc, component("recyclebin")))
 	sched.Instrument(appMetrics.Registerer())
 
 	// Pulse integration (optional)
-	pulseIntegration, err := pulseint.New(cfg.Pulse, cfg.Server.Host, cfg.Server.Port, cfg.Auth.APIKey.Value(), logger)
+	pulseIntegration, err := pulseint.New(cfg.Pulse, cfg.Server.Host, cfg.Server.Port, cfg.Auth.APIKey.Value(), component("pulse"))
 	if err != nil {
 		logger.Warn("pulse integration failed — continuing without it", "error", err)
 	}
@@ -468,7 +468,7 @@ func run() error {
 				}
 			}
 			return subtitles.Endpoint{}, false, nil
-		}, nil, logger)
+		}, nil, component("subtitles"))
 		subs.Instrument(appMetrics.Registerer())
 		importerSvc.SetSubtitles(subs)
 		showSvc.SetSubtitles(subs)
@@ -478,7 +478,7 @@ func run() error {
 	// Through Pulse when connected to one that has channels, otherwise from
 	// Pilot's own channels (pulse/pkg/notify).
 	notifyStore, notifyOutbox, err := notifications.Setup(context.Background(), notifications.Deps{
-		DB: database.SQL, Q: queries, Bus: bus, Log: logger,
+		DB: database.SQL, Q: queries, Bus: bus, Log: component("notifications"),
 		Hub: func() notify.Hub {
 			if pulseIntegration == nil || pulseIntegration.Client == nil {
 				return nil
@@ -512,7 +512,7 @@ func run() error {
 		Auth:                   cfg.Auth.APIKey,
 		Gate:                   gate,
 		AllowedHosts:           cfg.Server.AllowedHosts,
-		Logger:                 logger,
+		Logger:                 component("api"),
 		StartTime:              startTime,
 		DB:                     database.SQL,
 		NotifyStore:            notifyStore,
@@ -551,10 +551,13 @@ func run() error {
 		BackupService:          backupSvc,
 		RecycleBinService:      recycleSvc,
 		RemovalService:         removalSvc,
-		SeriesBulkService:      seriesbulk.New(database.SQL, recycleSvc, bus, logger),
+		SeriesBulkService:      seriesbulk.New(database.SQL, recycleSvc, bus, component("show")),
 		UnmappedService:        unmappedSvc,
 		PulseSyncHandler:       pulseSyncHandler(pulseIntegration, indexerSvc, downloaderSvc),
 	})
+
+	logStartup(logger, cfg.Log.Level, gate.Settings().Mode(), pulseIntegration != nil,
+		librarySvc, indexerSvc, downloaderSvc, mediaServerSvc)
 
 	// Background services
 	appCtx, appCancel := context.WithCancel(context.Background())
@@ -642,6 +645,28 @@ func run() error {
 
 	logger.Info("server stopped cleanly")
 	return nil
+}
+
+// logStartup writes the one line that says what this instance is and what
+// it has to work with.
+func logStartup(logger *slog.Logger, level, authMode string, pulse bool, libraries *library.Service,
+	indexers *indexer.Service, clients *downloader.Service, servers *mediaserver.Service) {
+	ctx := context.Background()
+	if level == "" {
+		level = "info"
+	}
+	logger.InfoContext(ctx, appinfo.AppName+" ready",
+		"version", version.Version, "log_level", level, "auth", authMode, "pulse_connected", pulse,
+		"libraries", count(libraries.List(ctx)), "indexers", count(indexers.List(ctx)),
+		"download_clients", count(clients.List(ctx)), "media_servers", count(servers.List(ctx)))
+}
+
+// count is the length of a list, or -1 when it could not be read.
+func count[T any](list []T, err error) int {
+	if err != nil {
+		return -1
+	}
+	return len(list)
 }
 
 // pulseSyncHandler returns the Pulse sync webhook handler, or nil if disabled.

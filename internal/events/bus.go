@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -83,9 +84,10 @@ func (b *Bus) Publish(ctx context.Context, e Event) {
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
-					b.logger.Error("event handler panicked",
+					b.logger.ErrorContext(handlerCtx, "event handler panicked",
 						"event_type", e.Type,
 						"panic", r,
+						"stack", string(debug.Stack()),
 					)
 				}
 			}()

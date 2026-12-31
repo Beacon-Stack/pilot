@@ -9,6 +9,7 @@ import (
 
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/events"
+	"github.com/beacon-stack/pilot/internal/grablog"
 )
 
 const (
@@ -78,7 +79,9 @@ func (s *Service) RetryFailedImports(ctx context.Context, now time.Time) (RetryR
 	// Per-run cache: library root -> writability error (nil = writable).
 	rootCheck := map[string]error{}
 
+	runCtx := ctx
 	for _, g := range grabs {
+		ctx := grablog.With(runCtx, g)
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
@@ -94,8 +97,8 @@ func (s *Service) RetryFailedImports(ctx context.Context, now time.Time) (RetryR
 		if mm.RenameEpisodes {
 			root, rErr := s.libraryRootForSeries(ctx, g.SeriesID)
 			if rErr != nil {
-				s.logger.Warn("import retry: cannot resolve library root; skipping",
-					"grab_id", g.ID, "series_id", g.SeriesID, "error", rErr)
+				s.logger.WarnContext(ctx, "import retry: cannot resolve library root; skipping",
+					"release", g.ReleaseTitle, "error", rErr)
 				continue
 			}
 			wErr, checked := rootCheck[root]
@@ -103,12 +106,10 @@ func (s *Service) RetryFailedImports(ctx context.Context, now time.Time) (RetryR
 				wErr = checkWritable(root)
 				rootCheck[root] = wErr
 				if wErr != nil {
-					s.logger.Warn("import retry: library folder is not writable; holding failed imports until it is fixed",
-						"library_root", root,
-						"uid", os.Getuid(),
-						"gid", os.Getgid(),
-						"error", wErr,
-					)
+					s.failing.FailedForGood(runCtx, root, wErr, "import retry: library folder is not writable; holding failed imports until it is fixed",
+						"library_root", root, "uid", os.Getuid(), "gid", os.Getgid())
+				} else {
+					s.failing.OK(runCtx, root, "import retry: library folder is writable again", "library_root", root)
 				}
 			}
 			if wErr != nil {
@@ -118,8 +119,7 @@ func (s *Service) RetryFailedImports(ctx context.Context, now time.Time) (RetryR
 		}
 
 		res.Attempted++
-		s.logger.Info("import retry: retrying failed import",
-			"grab_id", g.ID,
+		s.logger.InfoContext(ctx, "import retry: retrying failed import",
 			"release", g.ReleaseTitle,
 			"attempt", g.ImportAttempts+1,
 		)
@@ -130,8 +130,8 @@ func (s *Service) RetryFailedImports(ctx context.Context, now time.Time) (RetryR
 				res.GaveUp++
 				s.giveUp(ctx, g, iErr)
 			} else {
-				s.logger.Warn("import retry: still failing",
-					"grab_id", g.ID,
+				s.logger.WarnContext(ctx, "import retry: still failing",
+					"release", g.ReleaseTitle,
 					"attempt", g.ImportAttempts+1,
 					"next_retry_in", retryDelay(g.ImportAttempts+1).String(),
 					"error", iErr,
@@ -147,8 +147,7 @@ func (s *Service) RetryFailedImports(ctx context.Context, now time.Time) (RetryR
 // giveUp logs and publishes a final TypeImportFailed so the activity log
 // shows that automatic retries are exhausted.
 func (s *Service) giveUp(ctx context.Context, g db.GrabHistory, err error) {
-	s.logger.Error("import retry: giving up",
-		"grab_id", g.ID,
+	s.logger.ErrorContext(ctx, "import retry: giving up",
 		"release", g.ReleaseTitle,
 		"attempts", MaxImportAttempts,
 		"error", err,

@@ -28,6 +28,8 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/downloader"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/events"
+	"github.com/beacon-stack/pilot/internal/failing"
+	"github.com/beacon-stack/pilot/internal/grablog"
 	"github.com/beacon-stack/pilot/plugins/downloaders/haul"
 )
 
@@ -72,7 +74,8 @@ type Service struct {
 
 	startedAt time.Time
 	interval  time.Duration
-	metrics   *stallMetrics // nil until Instrument
+	metrics   *stallMetrics    // nil until Instrument
+	failing   *failing.Tracker // what keeps failing between ticks
 }
 
 // NewService constructs a stallwatcher Service. Call Run in a goroutine.
@@ -89,6 +92,7 @@ func NewService(
 		downloader: downloader,
 		bus:        bus,
 		logger:     logger,
+		failing:    failing.New(logger),
 		startedAt:  time.Now(),
 		interval:   60 * time.Second,
 	}
@@ -106,7 +110,9 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		case <-timer.C:
 			if err := s.Tick(ctx); err != nil {
-				s.logger.Warn("stallwatcher: tick error", "error", err)
+				s.failing.Failed(ctx, "haul", err, "stallwatcher: could not ask Haul for stalled downloads")
+			} else {
+				s.failing.OK(ctx, "haul", "stallwatcher: Haul reports stalled downloads again")
 			}
 			timer.Reset(s.interval)
 		}
@@ -126,7 +132,9 @@ func (s *Service) Tick(ctx context.Context) error {
 	// active. Cheap query — runs every tick regardless of haul state.
 	if !inGrace {
 		if err := s.sweepStaleGrabs(ctx); err != nil {
-			s.logger.Warn("stallwatcher: stale-grab sweep", "error", err)
+			s.failing.Failed(ctx, "sweep", err, "stallwatcher: stale-grab sweep")
+		} else {
+			s.failing.OK(ctx, "sweep", "stallwatcher: stale-grab sweep works again")
 		}
 	}
 
@@ -151,14 +159,12 @@ func (s *Service) Tick(ctx context.Context) error {
 		return fmt.Errorf("haul list stalled: %w", err)
 	}
 
-	if len(stalled) == 0 {
-		return nil
-	}
+	s.logger.DebugContext(ctx, "stallwatcher: asked Haul for stalled downloads", "stalled", len(stalled), "in_startup_grace", inGrace)
 
 	for _, st := range stalled {
 		if err := s.handleStall(ctx, st, inGrace); err != nil {
-			s.logger.Warn("stallwatcher: handle stall",
-				"info_hash", st.InfoHash, "reason", st.Reason, "error", err)
+			s.failing.Failed(ctx, st.InfoHash, err, "stallwatcher: handle stall",
+				"info_hash", st.InfoHash, "release", st.Name, "reason", st.Reason)
 		}
 	}
 	return nil
@@ -197,24 +203,24 @@ func (s *Service) sweepStaleGrabs(ctx context.Context) error {
 	// to ban — and the user may legitimately re-grab the same release
 	// later through a different path that does record the hash).
 	for _, g := range stale {
+		ctx := grablog.With(ctx, g)
 		if err := s.q.UpdateGrabStatus(ctx, db.UpdateGrabStatusParams{
 			DownloadStatus:  "failed",
 			DownloadedBytes: g.DownloadedBytes,
 			ID:              g.ID,
 		}); err != nil {
-			s.logger.Warn("stallwatcher: failed to mark stale grab failed",
-				"grab_id", g.ID, "error", err)
+			s.logger.WarnContext(ctx, "stallwatcher: failed to mark stale grab failed",
+				"release", g.ReleaseTitle, "error", err)
 			continue
 		}
 		s.metrics.expiredGrab()
-		s.logger.Info("stallwatcher: expired stuck-active grab",
-			"grab_id", g.ID,
-			"release_title", g.ReleaseTitle,
+		s.logger.InfoContext(ctx, "stallwatcher: expired stuck-active grab",
+			"release", g.ReleaseTitle,
 			"prior_status", g.DownloadStatus,
 			"grabbed_at", g.GrabbedAt,
 			"reason", "no info_hash + age > "+StaleGrabAge.String())
 	}
-	s.logger.Info("stallwatcher: stale-grab sweep complete",
+	s.logger.DebugContext(ctx, "stallwatcher: stale-grab sweep complete",
 		"expired", len(stale), "cutoff", cutoff)
 	return nil
 }
@@ -234,6 +240,8 @@ func (s *Service) handleStall(ctx context.Context, st haul.StalledTorrent, inGra
 		return fmt.Errorf("lookup grab by info_hash: %w", err)
 	}
 
+	ctx = grablog.With(ctx, grab)
+
 	// Skip already-terminal grabs — no point blocklisting a finished
 	// download. Possible if Haul took longer than our poll interval to
 	// archive a stalled torrent that had briefly received data.
@@ -244,17 +252,16 @@ func (s *Service) handleStall(ctx context.Context, st haul.StalledTorrent, inGra
 
 	reason := mapStallReason(st.Reason)
 	if inGrace {
-		s.logger.Info("stallwatcher: stall detected during startup grace, skipping blocklist",
-			"info_hash", st.InfoHash, "reason", st.Reason, "grab_id", grab.ID)
+		s.logger.InfoContext(ctx, "stallwatcher: stall detected during startup grace, skipping blocklist",
+			"info_hash", st.InfoHash, "release", grab.ReleaseTitle, "reason", st.Reason)
 		return nil
 	}
 
-	s.logger.Warn("stallwatcher: blocklisting stalled release",
+	s.logger.WarnContext(ctx, "stallwatcher: blocklisting stalled release",
 		"info_hash", st.InfoHash,
 		"release", grab.ReleaseTitle,
 		"reason", reason,
 		"inactive_secs", st.InactiveSecs,
-		"grab_id", grab.ID,
 		"source", grab.Source,
 	)
 
@@ -306,12 +313,12 @@ func (s *Service) handleStall(ctx context.Context, st haul.StalledTorrent, inGra
 	if grab.Source == "auto_search" {
 		recentStalls, err := s.blocklist.CountRecentStalls(ctx, grab.SeriesID, dbutil.NullStringValue(grab.EpisodeID))
 		if err != nil {
-			s.logger.Warn("stallwatcher: count recent stalls failed", "error", err)
+			s.logger.WarnContext(ctx, "stallwatcher: count recent stalls failed", "release", grab.ReleaseTitle, "error", err)
 			return nil
 		}
 		if recentStalls >= MaxStallRetriesPerEpisode {
-			s.logger.Info("stallwatcher: circuit breaker tripped, skipping re-search",
-				"series_id", grab.SeriesID, "episode_id", dbutil.NullStringValue(grab.EpisodeID), "stall_count", recentStalls)
+			s.logger.InfoContext(ctx, "stallwatcher: circuit breaker tripped, skipping re-search",
+				"release", grab.ReleaseTitle, "stall_count", recentStalls)
 			s.bus.Publish(ctx, events.Event{
 				Type: events.TypeGrabStalledGaveUp,
 				Data: map[string]any{
@@ -336,7 +343,10 @@ func (s *Service) handleStall(ctx context.Context, st haul.StalledTorrent, inGra
 			data["season"] = *grab.SeasonNumber
 		}
 		s.metrics.researched()
+		s.logger.InfoContext(ctx, "stallwatcher: asking for another release", "release", grab.ReleaseTitle, "retry", recentStalls+1, "max_retries", MaxStallRetriesPerEpisode)
 		s.bus.Publish(ctx, events.Event{Type: events.TypeAutoSearchRetry, ShowID: grab.SeriesID, Data: data})
+	} else {
+		s.logger.InfoContext(ctx, "stallwatcher: not searching again, a person picked this release", "release", grab.ReleaseTitle)
 	}
 
 	return nil
@@ -360,7 +370,7 @@ func (s *Service) resolveHaulClient(ctx context.Context) (*haul.Client, error) {
 		}
 		var cfg haul.Config
 		if err := json.Unmarshal(c.Settings, &cfg); err != nil {
-			s.logger.Warn("stallwatcher: cannot parse haul settings", "id", c.ID, "error", err)
+			s.logger.WarnContext(ctx, "stallwatcher: cannot parse haul settings", "id", c.ID, "error", err)
 			continue
 		}
 		if cfg.URL == "" {

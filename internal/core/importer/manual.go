@@ -20,6 +20,7 @@ import (
 
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/events"
+	"github.com/beacon-stack/pilot/internal/grablog"
 	"github.com/beacon-stack/pilot/internal/parser"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 )
@@ -257,6 +258,8 @@ func (s *Service) ScanManual(ctx context.Context, path, seriesID string) ([]Cand
 		if s.notAnUpgrade(ctx, c) {
 			c.Rejections = append(c.Rejections, RejectNotAnUpgrade)
 		}
+		s.logger.DebugContext(ctx, "manual import: looked at a file", "path", f, "series", c.SeriesTitle,
+			"season", c.Season, "episodes", len(c.Episodes), "rejections", c.Rejections)
 		out = append(out, c)
 	}
 	return out, nil
@@ -307,7 +310,7 @@ func (s *Service) ImportManual(ctx context.Context, items []ManualItem, move boo
 		r := ManualResult{Path: it.Path}
 		if err != nil {
 			r.Error = err.Error()
-			s.logger.Warn("manual import failed", "path", it.Path, "error", err)
+			s.logger.WarnContext(ctx, "manual import failed", "path", it.Path, "error", err)
 		}
 		out = append(out, r)
 	}
@@ -358,6 +361,8 @@ func (s *Service) importManualItem(ctx context.Context, it ManualItem, move bool
 			return fmt.Errorf("imported, but the source could not be removed: %w", err)
 		}
 	}
+	s.logger.InfoContext(grablog.For(ctx, series.ID, nil, nil), "manual import finished", "series", series.Title,
+		"source", path, "episodes", len(it.EpisodeIDs), "quality", qualityLabel(q), "source_removed", move && !recorded[path])
 	if s.bus != nil {
 		s.bus.Publish(ctx, events.Event{
 			Type:   events.TypeImportComplete,

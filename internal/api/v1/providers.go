@@ -66,6 +66,7 @@ func RegisterProviderRoutes(api huma.API, r *provider.Resolver) {
 		if err := r.SetOverride(ctx, input.Name, input.Body.Value); err != nil {
 			return nil, huma.NewError(http.StatusBadRequest, err.Error())
 		}
+		logChange(ctx, "provider key set", "provider", input.Name)
 		return buildStatus(ctx, r, input.Name)
 	})
 
@@ -80,6 +81,7 @@ func RegisterProviderRoutes(api huma.API, r *provider.Resolver) {
 		if err := r.ClearOverride(ctx, input.Name); err != nil {
 			return nil, huma.NewError(http.StatusBadRequest, err.Error())
 		}
+		logChange(ctx, "provider key reset to the default", "provider", input.Name)
 		return buildStatus(ctx, r, input.Name)
 	})
 }

@@ -61,6 +61,7 @@ func RegisterTaskRoutes(api huma.API, sched *scheduler.Scheduler) {
 		if err := sched.RunNow(ctx, input.Name); err != nil {
 			return nil, huma.Error404NotFound(err.Error())
 		}
+		logChange(ctx, "task started by hand", "task", input.Name)
 		return &taskRunOutput{}, nil
 	})
 }

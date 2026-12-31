@@ -14,6 +14,7 @@ import (
 
 	"github.com/beacon-stack/pilot/internal/core/queue"
 	"github.com/beacon-stack/pilot/internal/core/show"
+	"github.com/beacon-stack/pilot/internal/failing"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 )
 
@@ -133,8 +134,10 @@ type Service struct {
 	now      func() time.Time
 	display  *DisplaySettings // nil: defaults
 	metrics  *refreshMetrics  // nil until Instrument
+	failing  *failing.Tracker // nil without a logger
 
 	mu      sync.RWMutex
+	listed  int // episodes the media servers held at the last refresh
 	byTMDB  map[int]episodeSet
 	byTVDB  map[int]episodeSet
 	byTitle map[string]episodeSet // "normalised title|year", for shows with no IDs
@@ -143,7 +146,11 @@ type Service struct {
 // NewService creates a Service. Until the first Refresh it knows of no
 // media server contents, so nothing is reported as available.
 func NewService(servers ListerSource, q QueueSource, episodes EpisodeSource, logger *slog.Logger) *Service {
-	return &Service{servers: servers, queue: q, episodes: episodes, logger: logger, now: time.Now}
+	s := &Service{servers: servers, queue: q, episodes: episodes, logger: logger, now: time.Now}
+	if logger != nil {
+		s.failing = failing.New(logger)
+	}
+	return s
 }
 
 // UseDisplaySettings makes series summaries follow the saved display
@@ -159,7 +166,7 @@ func (s *Service) countSpecials(ctx context.Context) bool {
 	}
 	d, err := s.display.Get(ctx)
 	if err != nil && s.logger != nil {
-		s.logger.Warn("availability: reading display settings", "error", err)
+		s.logger.WarnContext(ctx, "availability: reading display settings", "error", err)
 	}
 	return d.CountSpecials
 }
@@ -170,7 +177,20 @@ func (s *Service) countSpecials(ctx context.Context) bool {
 func (s *Service) Refresh(ctx context.Context) error {
 	servers, episodes, err := s.refresh(ctx)
 	s.metrics.refreshed(servers, episodes, err)
-	return err
+	if err != nil {
+		s.failing.Failed(ctx, "refresh", err, "could not read the media servers; keeping what they last held")
+		return err
+	}
+	s.failing.OK(ctx, "refresh", "media servers can be read again")
+	s.mu.Lock()
+	before := s.listed
+	s.listed = episodes
+	s.mu.Unlock()
+	if before != episodes && s.logger != nil {
+		s.logger.InfoContext(ctx, "media servers hold a different number of episodes",
+			"media_servers", servers, "episodes", episodes, "before", before)
+	}
+	return nil
 }
 
 // refresh does the work of Refresh, and says how many servers were read
@@ -184,9 +204,13 @@ func (s *Service) refresh(ctx context.Context) (servers, episodes int, err error
 	byTVDB := make(map[int]episodeSet)
 	byTitle := make(map[string]episodeSet)
 	for _, l := range listers {
+		start := time.Now()
 		items, err := l.ListShowItems(ctx)
 		if err != nil {
 			return 0, 0, err
+		}
+		if s.logger != nil {
+			s.logger.DebugContext(ctx, "media server read", "shows", len(items), "duration_ms", time.Since(start).Milliseconds())
 		}
 		for _, it := range items {
 			episodes += len(it.Episodes)
@@ -258,7 +282,7 @@ func (s *Service) downloads(ctx context.Context) downloads {
 	}
 	items, err := s.queue.GetQueue(ctx)
 	if err != nil && s.logger != nil {
-		s.logger.Warn("availability: reading queue", "error", err)
+		s.logger.WarnContext(ctx, "availability: reading queue", "error", err)
 	}
 	for _, it := range items {
 		if it.Status == "failed" || it.Status == "removed" || it.Status == "completed" {
@@ -348,7 +372,7 @@ func (s *Service) ForSeries(ctx context.Context, series []show.Series) map[strin
 		episodes, err := s.episodes.EpisodesOfSeries(ctx, sr.ID)
 		if err != nil {
 			if s.logger != nil {
-				s.logger.Warn("availability: listing episodes", "series", sr.Title, "error", err)
+				s.logger.WarnContext(ctx, "availability: listing episodes", "series", sr.Title, "error", err)
 			}
 			continue
 		}

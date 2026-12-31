@@ -90,6 +90,7 @@ func RegisterBackupRoutes(api huma.API, svc *backup.Service) {
 		if err != nil {
 			return nil, backupError("create the backup", err)
 		}
+		logChange(ctx, "backup made", "backup", b.Name, "size_bytes", b.Size)
 		return &struct{ Body backupBody }{Body: toBackupBody(b)}, nil
 	})
 
@@ -100,10 +101,11 @@ func RegisterBackupRoutes(api huma.API, svc *backup.Service) {
 		Summary:       "Delete a backup",
 		Tags:          []string{tag},
 		DefaultStatus: http.StatusNoContent,
-	}, func(_ context.Context, input *backupNameInput) (*struct{}, error) {
+	}, func(ctx context.Context, input *backupNameInput) (*struct{}, error) {
 		if err := svc.Delete(input.Name); err != nil {
 			return nil, backupError("delete the backup", err)
 		}
+		logChange(ctx, "backup deleted", "backup", input.Name)
 		return nil, nil
 	})
 
@@ -113,7 +115,7 @@ func RegisterBackupRoutes(api huma.API, svc *backup.Service) {
 		Path:        "/api/v1/system/backups/{name}/restore",
 		Summary:     "Restore a backup on the next restart",
 		Tags:        []string{tag},
-	}, func(_ context.Context, input *backupNameInput) (*struct {
+	}, func(ctx context.Context, input *backupNameInput) (*struct {
 		Body struct {
 			Message string `json:"message"`
 		}
@@ -126,6 +128,7 @@ func RegisterBackupRoutes(api huma.API, svc *backup.Service) {
 				Message string `json:"message"`
 			}
 		}{}
+		logChange(ctx, "backup restore staged; it is put in place at the next start", "backup", input.Name)
 		out.Body.Message = "Restore staged. Restart Pilot to complete the restore."
 		return out, nil
 	})
@@ -154,6 +157,7 @@ func RegisterBackupRoutes(api huma.API, svc *backup.Service) {
 		if err := svc.SaveSettings(ctx, backup.Settings(input.Body)); err != nil {
 			return nil, backupError("save backup settings", err)
 		}
+		logChange(ctx, "backup settings changed", "settings", input.Body)
 		return &struct{ Body backupSettingsBody }{Body: input.Body}, nil
 	})
 }
@@ -176,7 +180,7 @@ func BackupDownloadHandler(svc *backup.Service, logger *slog.Logger) http.Handle
 		f, err := os.Open(p) //nolint:gosec // G703: name validated by svc.Path
 		if err != nil {
 			http.Error(w, `{"status":500,"title":"failed to open backup"}`, http.StatusInternalServerError)
-			logger.Warn("backup download: open", "error", err)
+			logger.WarnContext(r.Context(), "backup download: open", "error", err)
 			return
 		}
 		defer f.Close()
