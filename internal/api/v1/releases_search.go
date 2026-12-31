@@ -10,6 +10,10 @@ import (
 	"sync"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
+	"github.com/beacon-stack/pilot/internal/core/searchlog"
+	"github.com/beacon-stack/pilot/internal/grablog"
 	"github.com/beacon-stack/pilot/internal/parser"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -265,12 +269,37 @@ func (rs *releaseSearch) verifySeeds(ctx context.Context, snap indexer.Snapshot,
 	_, _, err := seedcheck.NewService(downloaderSvc).VerifyResults(ctx, indexerSvc, results, maxInteractiveSeedChecks, nil)
 	if err != nil {
 		if !errors.Is(err, seedcheck.ErrUnavailable) {
-			slog.Warn("search: seed check failed, showing the indexers' counts", "series_id", rs.series.ID, "error", err)
+			slog.WarnContext(ctx, "search: seed check failed, showing the indexers' counts", "error", err)
 		}
 		return snap
 	}
 	snap.Results = results
 	return snap
+}
+
+// log writes the one line that tells a search a person watched. raw is
+// what the indexers answered with; body is what the person was shown.
+func (rs *releaseSearch) log(ctx context.Context, tally *searchlog.Search, raw indexer.Snapshot, body releaseListBody, result string) {
+	tally.Found(len(raw.Results), raw.Outcomes)
+	matching := filterByEpisode(raw.Results, rs.series.Title, rs.series.AlternateTitles, rs.season, rs.episode, rs.absolute, rs.tvdbToAbs)
+	tally.RejectMissing(ctx, raw.Results, matching, "wrong_series_or_episode")
+	for _, b := range body.Releases {
+		if len(b.FilterReasons) > 0 {
+			tally.Reject(ctx, indexer.SearchResult{
+				Release: plugin.Release{Title: b.Title, Quality: b.Quality}, IndexerName: b.Indexer,
+			}, b.FilterReasons[0])
+		}
+	}
+	tally.Finish(ctx, "series", rs.series.Title, "season", rs.season, "episode", rs.episode, "result", result)
+}
+
+// start logs that a person began a search and returns the context its
+// lines carry, and its tally.
+func (rs *releaseSearch) start(ctx context.Context) (context.Context, *searchlog.Search) {
+	season := int64(rs.season)
+	ctx = searchlog.Because(grablog.For(ctx, rs.series.ID, nil, &season), searchlog.Manual)
+	logChange(ctx, "manual search started", "series", rs.series.Title, "season", rs.season, "episode", rs.episode)
+	return ctx, searchlog.Start(beaconlog.Component(slog.Default(), "search"))
 }
 
 func (rs *releaseSearch) list(ctx context.Context, snap indexer.Snapshot) releaseListBody {
@@ -330,7 +359,7 @@ func (rs *releaseSearch) list(ctx context.Context, snap indexer.Snapshot) releas
 // everything found so far, then a last line with done=true. Updates
 // that arrive while a line is being written are coalesced into the next.
 func streamReleases(hctx huma.Context, indexerSvc *indexer.Service, downloaderSvc *downloader.Service, rs *releaseSearch) {
-	ctx := hctx.Context()
+	ctx, tally := rs.start(hctx.Context())
 	hctx.SetHeader("Content-Type", "application/x-ndjson")
 	hctx.SetHeader("Cache-Control", "no-store")
 	hctx.SetHeader("X-Accel-Buffering", "no") // don't let a proxy hold the lines back
@@ -376,15 +405,17 @@ func streamReleases(hctx huma.Context, indexerSvc *indexer.Service, downloaderSv
 			mu.Unlock()
 			if err := send(snap); err != nil {
 				cancel() // the client has gone; stop asking indexers
-				<-done
+				rs.log(ctx, tally, <-done, releaseListBody{}, "abandoned")
 				return
 			}
 		case snap := <-done:
+			raw := snap
 			if downloaderSvc != nil && len(snap.Results) > 0 && ctx.Err() == nil {
 				// Show everything found while the trackers are asked.
 				checking := rs.list(ctx, snap)
 				checking.Done, checking.CheckingSeeds = false, true
 				if err := enc.Encode(checking); err != nil {
+					rs.log(ctx, tally, raw, checking, "abandoned")
 					return
 				}
 				if f, ok := w.(http.Flusher); ok {
@@ -393,6 +424,7 @@ func streamReleases(hctx huma.Context, indexerSvc *indexer.Service, downloaderSv
 				snap = rs.verifySeeds(ctx, snap, indexerSvc, downloaderSvc)
 			}
 			_ = send(snap)
+			rs.log(ctx, tally, raw, rs.list(ctx, snap), "shown")
 			return
 		}
 	}

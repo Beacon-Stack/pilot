@@ -15,7 +15,7 @@ func Recovery(logger *slog.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if err := recover(); err != nil {
-					logger.Error("panic recovered",
+					logger.ErrorContext(r.Context(), "panic recovered",
 						"error", err,
 						"stack", string(debug.Stack()),
 						"request_id", chimiddleware.GetReqID(r.Context()),

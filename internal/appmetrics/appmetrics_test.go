@@ -194,7 +194,7 @@ func newApp(t *testing.T) *app {
 
 	a.indexers = indexer.NewService(q, reg, bus, ratelimit.New(), logger)
 	a.indexers.Instrument(m.Registerer())
-	a.clients = downloader.NewService(q, reg, bus)
+	a.clients = downloader.NewService(q, reg, bus, nil)
 	a.clients.Instrument(m.Registerer())
 	a.lists = importlist.NewService(q, reg, nil, nil, nil, logger)
 	a.lists.Instrument(m.Registerer())
@@ -202,7 +202,7 @@ func newApp(t *testing.T) *app {
 	queueSvc := queue.NewService(q, a.clients, bus, logger)
 	a.availability = availability.NewService(mediaserver.NewService(q, reg), queueSvc, nil, logger)
 	a.availability.Instrument(m.Registerer())
-	imports := importer.NewService(q, bus, logger, mediamanagement.NewService(q), nil, blocklist.NewService(q))
+	imports := importer.NewService(q, bus, logger, mediamanagement.NewService(q), nil, blocklist.NewService(q, nil))
 	imports.Instrument(m.Registerer())
 	imports.Subscribe()
 	a.sched = scheduler.New(logger)
@@ -399,7 +399,7 @@ func TestMetrics_CountsWhatHappens(t *testing.T) {
 
 	_, _ = a.indexers.Search(ctx, plugin.SearchQuery{Query: "x"})
 	_, _ = a.indexers.Search(ctx, plugin.SearchQuery{Query: "x"})
-	_, _ = a.indexers.GetRecent(ctx)
+	_, _, _ = a.indexers.GetRecent(ctx)
 	if _, _, err := a.clients.Add(ctx, plugin.Release{Protocol: plugin.ProtocolTorrent}, nil); err != nil {
 		t.Fatal(err)
 	}

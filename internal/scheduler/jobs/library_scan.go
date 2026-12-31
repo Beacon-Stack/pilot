@@ -59,23 +59,10 @@ func LibraryScan(libSvc *library.Service, showSvc *show.Service, um *unmapped.Se
 		Name:     "library_scan",
 		Interval: libraryScanInterval,
 		Fn: func(ctx context.Context) {
-			logger.Info("task started", "task", "library_scan")
-			start := time.Now()
-
 			if err := runLibraryScan(ctx, libSvc, showSvc, um, q, logger); err != nil {
 				scheduler.Fail(ctx)
-				logger.Warn("task failed",
-					"task", "library_scan",
-					"error", err,
-					"duration_ms", time.Since(start).Milliseconds(),
-				)
-				return
+				logger.ErrorContext(ctx, "task failed", "error", err)
 			}
-
-			logger.Info("task finished",
-				"task", "library_scan",
-				"duration_ms", time.Since(start).Milliseconds(),
-			)
 		},
 	}
 }
@@ -93,7 +80,7 @@ func runLibraryScan(ctx context.Context, libSvc *library.Service, showSvc *show.
 	if um != nil {
 		for _, lib := range libs {
 			if err := um.Discover(ctx, lib.ID, lib.RootPath); err != nil {
-				logger.Warn("library scan: recording unmapped folders failed", "library_id", lib.ID, "error", err)
+				logger.WarnContext(ctx, "library scan: recording unmapped folders failed", "library_id", lib.ID, "error", err)
 			}
 		}
 	}
@@ -108,15 +95,26 @@ func runLibraryScan(ctx context.Context, libSvc *library.Service, showSvc *show.
 		known[p] = true
 	}
 
+	indexed := 0
 	for _, lib := range libs {
-		if err := scanLibraryFiles(ctx, lib, showSvc, q, known, logger); err != nil {
-			logger.Warn("library scan error",
-				"library_id", lib.ID,
-				"library_name", lib.Name,
-				"error", err,
-			)
+		start := time.Now()
+		seen, err := scanLibraryFiles(ctx, lib, showSvc, q, known, logger)
+		if err != nil {
+			logger.ErrorContext(ctx, "library scan failed",
+				"library_id", lib.ID, "library", lib.Name, "path", lib.RootPath, "error", err)
+			continue
 		}
+		indexed += seen.indexed
+		level := slog.LevelDebug
+		if seen.indexed+seen.failed > 0 {
+			level = slog.LevelInfo
+		}
+		logger.Log(ctx, level, "library scanned",
+			"library_id", lib.ID, "library", lib.Name,
+			"files", seen.files, "indexed", seen.indexed, "unmatched", seen.unmatched, "failed", seen.failed,
+			"duration_ms", time.Since(start).Milliseconds())
 	}
+	scheduler.Report(ctx, indexed > 0, "libraries", len(libs), "files_indexed", indexed)
 	return nil
 }
 
@@ -153,6 +151,14 @@ func cleanFolderName(name string) string {
 	return name
 }
 
+// scanCounts says what a scan of one library saw.
+type scanCounts struct {
+	files     int // video files on disk
+	indexed   int // episodes given a file
+	unmatched int // files no episode was found for, or that it has already
+	failed    int // files that could not be read or recorded
+}
+
 // scanLibraryFiles walks a single library root directory and imports new files.
 func scanLibraryFiles(
 	ctx context.Context,
@@ -161,11 +167,12 @@ func scanLibraryFiles(
 	q db.Querier,
 	known map[string]bool,
 	logger *slog.Logger,
-) error {
+) (scanCounts, error) {
+	var seen scanCounts
 	// Load all series in this library so we can match by title.
 	result, err := showSvc.List(ctx, show.ListRequest{LibraryID: lib.ID, Page: 1, PerPage: 10000})
 	if err != nil {
-		return err
+		return seen, err
 	}
 
 	// Build a lowercase-title → Series map for fuzzy matching, and a
@@ -180,9 +187,13 @@ func scanLibraryFiles(
 		}
 	}
 
-	return filepath.WalkDir(lib.RootPath, func(path string, d os.DirEntry, werr error) error {
+	err = filepath.WalkDir(lib.RootPath, func(path string, d os.DirEntry, werr error) error {
 		if werr != nil {
-			logger.Warn("library scan: walk error", "path", path, "error", werr)
+			if path == lib.RootPath {
+				return werr // the library itself can't be read
+			}
+			seen.failed++
+			logger.WarnContext(ctx, "library scan: walk error", "path", path, "error", werr)
 			return nil // keep walking
 		}
 		if d.IsDir() {
@@ -194,35 +205,44 @@ func scanLibraryFiles(
 		if !libraryScanVideoExtensions[strings.ToLower(filepath.Ext(path))] {
 			return nil
 		}
+		seen.files++
 		if known[path] {
 			return nil // already tracked
 		}
 
-		if err := importScannedFile(ctx, path, lib, seriesByTitle, seriesByFolder, showSvc, q, logger); err != nil {
-			logger.Warn("library scan: import failed", "path", path, "error", err)
+		added, err := importScannedFile(ctx, path, lib, seriesByTitle, seriesByFolder, q, logger)
+		seen.indexed += added
+		if err == nil && added == 0 {
+			seen.unmatched++
+		}
+		if err != nil {
+			seen.failed++
+			logger.WarnContext(ctx, "library scan: import failed", "path", path, "error", err)
 		}
 		return nil
 	})
+	return seen, err
 }
 
 // importScannedFile tries to match a discovered file to an existing
-// series/episode and creates an episode_file record if successful.
+// series/episode and creates an episode_file record if successful. It
+// returns how many episodes were given the file.
 func importScannedFile(
 	ctx context.Context,
 	path string,
 	lib library.Library,
 	seriesByTitle map[string]show.Series,
 	seriesByFolder map[string]show.Series,
-	showSvc *show.Service,
 	q db.Querier,
 	logger *slog.Logger,
-) error {
+) (int, error) {
+	added := 0
 	parsed := parser.Parse(filepath.Base(path))
 	info := parsed.EpisodeInfo
 
 	if len(info.Episodes) == 0 {
-		logger.Debug("library scan: no episode info in filename, skipping", "path", path)
-		return nil
+		logger.DebugContext(ctx, "library scan: no episode info in filename, skipping", "path", path)
+		return added, nil
 	}
 
 	// A series pointed at this file's top-level folder claims it first.
@@ -246,17 +266,17 @@ func importScannedFile(
 		}
 	}
 	if !ok {
-		logger.Debug("library scan: no matching series for title",
+		logger.DebugContext(ctx, "library scan: no matching series for title",
 			"title", parsed.Title,
 			"path", path,
 		)
-		return nil
+		return added, nil
 	}
 
 	// Load all episodes for the series.
 	episodes, err := q.ListEpisodesBySeriesID(ctx, series.ID)
 	if err != nil {
-		return err
+		return added, err
 	}
 
 	type epKey struct{ season, episode int }
@@ -267,13 +287,13 @@ func importScannedFile(
 
 	fi, err := os.Stat(path)
 	if err != nil {
-		return err
+		return added, err
 	}
 	// An all-zero file (an incomplete download) is not an episode file:
 	// recording it would hide the episode from searches forever.
 	if err := mediacheck.Check(path); err != nil {
-		logger.Warn("library scan: skipping file with no data", "path", path, "error", err)
-		return nil
+		logger.WarnContext(ctx, "library scan: skipping file with no data", "path", path, "error", err)
+		return added, nil
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -281,7 +301,7 @@ func importScannedFile(
 	for _, epNum := range info.Episodes {
 		ep, ok := epIndex[epKey{info.Season, epNum}]
 		if !ok {
-			logger.Debug("library scan: no matching episode",
+			logger.DebugContext(ctx, "library scan: no matching episode",
 				"series", series.Title,
 				"season", info.Season,
 				"episode", epNum,
@@ -293,7 +313,7 @@ func importScannedFile(
 		// on disk (a duplicate, or a mislabelled release with the same
 		// SxxEyy) is not recorded against it.
 		if existing, err := q.ListEpisodeFilesByEpisodeID(ctx, ep.ID); err == nil && len(existing) > 0 {
-			logger.Debug("library scan: episode already has a file, not recording another",
+			logger.DebugContext(ctx, "library scan: episode already has a file, not recording another",
 				"series", series.Title, "season", info.Season, "episode", epNum, "path", path)
 			continue
 		}
@@ -315,7 +335,7 @@ func importScannedFile(
 			ImportedAt:  now,
 			IndexedAt:   now,
 		}); err != nil {
-			logger.Warn("library scan: failed to create episode_file record",
+			logger.WarnContext(ctx, "library scan: failed to create episode_file record",
 				"path", path,
 				"episode_id", ep.ID,
 				"error", err,
@@ -333,20 +353,21 @@ func importScannedFile(
 			StillPath:      ep.StillPath,
 			RuntimeMinutes: ep.RuntimeMinutes,
 		}); err != nil {
-			logger.Warn("library scan: failed to mark episode has_file",
+			logger.WarnContext(ctx, "library scan: failed to mark episode has_file",
 				"episode_id", ep.ID,
 				"error", err,
 			)
 		}
 		// A file for it is here: a hold set when its file was removed ends.
 		if err := q.EndEpisodeHold(ctx, ep.ID); err != nil {
-			logger.Warn("library scan: failed to end the episode's hold",
+			logger.WarnContext(ctx, "library scan: failed to end the episode's hold",
 				"episode_id", ep.ID,
 				"error", err,
 			)
 		}
 
-		logger.Info("library scan: indexed episode file",
+		added++
+		logger.DebugContext(ctx, "library scan: indexed episode file",
 			"series", series.Title,
 			"season", info.Season,
 			"episode", epNum,
@@ -354,7 +375,7 @@ func importScannedFile(
 		)
 	}
 
-	return nil
+	return added, nil
 }
 
 // probeQuality runs ffprobe on a file and maps the result onto a
@@ -378,7 +399,7 @@ func probeQuality(ctx context.Context, path string, logger *slog.Logger) plugin.
 	)
 	out, err := cmd.Output()
 	if err != nil {
-		logger.Debug("library scan: ffprobe failed (leaving quality unknown)",
+		logger.DebugContext(ctx, "library scan: ffprobe failed (leaving quality unknown)",
 			"path", path, "error", err)
 		return plugin.Quality{}
 	}
@@ -396,7 +417,7 @@ func probeQuality(ctx context.Context, path string, logger *slog.Logger) plugin.
 		} `json:"streams"`
 	}
 	if err := json.Unmarshal(out, &raw); err != nil {
-		logger.Debug("library scan: ffprobe parse failed", "path", path, "error", err)
+		logger.DebugContext(ctx, "library scan: ffprobe parse failed", "path", path, "error", err)
 		return plugin.Quality{}
 	}
 

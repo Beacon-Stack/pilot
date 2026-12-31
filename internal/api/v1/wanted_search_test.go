@@ -69,13 +69,13 @@ func TestWantedSearchRunner_OneRunPerKind(t *testing.T) {
 	r.done = func(kind string) { done <- kind }
 
 	targets := []autoSearchParams{{EpisodeID: "e1"}, {EpisodeID: "e2"}}
-	if !r.start("missing", targets) {
+	if !r.start(context.Background(), "missing", targets) {
 		t.Fatal("first start refused")
 	}
-	if r.start("missing", targets) {
+	if r.start(context.Background(), "missing", targets) {
 		t.Fatal("second concurrent start of the same kind was accepted")
 	}
-	if !r.start("cutoff", nil) {
+	if !r.start(context.Background(), "cutoff", nil) {
 		t.Fatal("a different kind should run independently")
 	}
 	close(gate)
@@ -92,7 +92,7 @@ func TestWantedSearchRunner_OneRunPerKind(t *testing.T) {
 	if len(searched) != 2 || searched[0] != "e1" || searched[1] != "e2" {
 		t.Fatalf("searched = %v, want [e1 e2] in order", searched)
 	}
-	if !r.start("missing", targets) {
+	if !r.start(context.Background(), "missing", targets) {
 		t.Fatal("a finished kind should be startable again")
 	}
 }

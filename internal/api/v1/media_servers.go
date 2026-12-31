@@ -120,6 +120,7 @@ func RegisterMediaServerRoutes(api huma.API, svc *mediaserver.Service) {
 		if err != nil {
 			return nil, huma.NewError(http.StatusUnprocessableEntity, "failed to create media server", err)
 		}
+		logChange(ctx, "media server created", "media_server_id", cfg.ID, "media_server", cfg.Name, "kind", cfg.Kind, "enabled", cfg.Enabled)
 		return &mediaServerGetOutput{Body: msToBody(cfg)}, nil
 	})
 
@@ -161,6 +162,7 @@ func RegisterMediaServerRoutes(api huma.API, svc *mediaserver.Service) {
 			}
 			return nil, huma.NewError(http.StatusUnprocessableEntity, "failed to update media server", err)
 		}
+		logChange(ctx, "media server changed", "media_server_id", cfg.ID, "media_server", cfg.Name, "kind", cfg.Kind, "enabled", cfg.Enabled)
 		return &mediaServerGetOutput{Body: msToBody(cfg)}, nil
 	})
 
@@ -173,12 +175,14 @@ func RegisterMediaServerRoutes(api huma.API, svc *mediaserver.Service) {
 		Tags:          []string{"Media Servers"},
 		DefaultStatus: http.StatusNoContent,
 	}, func(ctx context.Context, input *mediaServerDeleteInput) (*mediaServerDeleteOutput, error) {
+		old, _ := svc.Get(ctx, input.ID) // for its name in the log
 		if err := svc.Delete(ctx, input.ID); err != nil {
 			if errors.Is(err, mediaserver.ErrNotFound) {
 				return nil, huma.Error404NotFound("media server not found")
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to delete media server", err)
 		}
+		logChange(ctx, "media server deleted", "media_server_id", input.ID, "media_server", old.Name)
 		return &mediaServerDeleteOutput{}, nil
 	})
 
@@ -191,12 +195,16 @@ func RegisterMediaServerRoutes(api huma.API, svc *mediaserver.Service) {
 		Tags:          []string{"Media Servers"},
 		DefaultStatus: http.StatusNoContent,
 	}, func(ctx context.Context, input *mediaServerTestInput) (*mediaServerTestOutput, error) {
+		cfg, _ := svc.Get(ctx, input.ID) // for its name in the log
+		about := []any{"media_server_id", input.ID, "media_server", cfg.Name}
 		if err := svc.Test(ctx, input.ID); err != nil {
 			if errors.Is(err, mediaserver.ErrNotFound) {
 				return nil, huma.Error404NotFound("media server not found")
 			}
+			logTest(ctx, "media server", err, about...)
 			return nil, huma.NewError(http.StatusBadGateway, "test media server failed", err)
 		}
+		logTest(ctx, "media server", nil, about...)
 		return &mediaServerTestOutput{}, nil
 	})
 }

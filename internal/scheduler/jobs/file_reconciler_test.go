@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/events"
 )
@@ -115,6 +117,13 @@ func (m *reconcilerMockQuerier) flipped() []db.UpdateEpisodeHasFileParams {
 
 func nullLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
+// reconcileOnce runs a new reconciler once: files found missing, and
+// episodes a retry was asked for.
+func reconcileOnce(q db.Querier, bus *events.Bus) (int, int, error) {
+	found, err := newFileReconciler(q, bus, nullLogger()).run(context.Background(), time.Now().UTC())
+	return found.missing, found.retries, err
+}
+
 // ptrStr returns a pointer to s; used for *string nullable params.
 func ptrStr(s string) *string { return &s }
 
@@ -135,9 +144,9 @@ func TestFileReconciler_MissingFileFlipsHasFile(t *testing.T) {
 	}
 	bus := events.New(nullLogger())
 
-	missing, retry, err := runFileExistenceReconciler(context.Background(), q, bus, nullLogger(), time.Now().UTC())
+	missing, retry, err := reconcileOnce(q, bus)
 	if err != nil {
-		t.Fatalf("runFileExistenceReconciler: %v", err)
+		t.Fatalf("reconcile: %v", err)
 	}
 
 	if missing != 1 {
@@ -170,7 +179,7 @@ func TestFileReconciler_PresentFileNotTouched(t *testing.T) {
 			{ID: "ef-1", EpisodeID: "ep-1", SeriesID: "s-1", Path: realPath},
 		},
 	}
-	missing, retry, err := runFileExistenceReconciler(context.Background(), q, events.New(nullLogger()), nullLogger(), time.Now().UTC())
+	missing, retry, err := reconcileOnce(q, events.New(nullLogger()))
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -195,7 +204,7 @@ func TestFileReconciler_TransientStatErrorDoesNotFlip(t *testing.T) {
 			{ID: "ef-1", EpisodeID: "ep-1", SeriesID: "s-1", Path: notDirPath},
 		},
 	}
-	missing, retry, err := runFileExistenceReconciler(context.Background(), q, events.New(nullLogger()), nullLogger(), time.Now().UTC())
+	missing, retry, err := reconcileOnce(q, events.New(nullLogger()))
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -226,7 +235,7 @@ func TestFileReconciler_OneBadRowDoesNotAbortLoop(t *testing.T) {
 			{ID: "ef-good", EpisodeID: "ep-good", SeriesID: "s-1", Path: good},
 		},
 	}
-	missing, _, err := runFileExistenceReconciler(context.Background(), q, events.New(nullLogger()), nullLogger(), time.Now().UTC())
+	missing, _, err := reconcileOnce(q, events.New(nullLogger()))
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -269,7 +278,7 @@ func TestFileReconciler_CompletedGrabWithoutFileQueuesRetry(t *testing.T) {
 		}
 	})
 
-	_, retry, err := runFileExistenceReconciler(context.Background(), q, bus, nullLogger(), time.Now().UTC())
+	_, retry, err := reconcileOnce(q, bus)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -299,7 +308,7 @@ func TestFileReconciler_CompletedGrabWithFileNoRetry(t *testing.T) {
 			},
 		},
 	}
-	_, retry, err := runFileExistenceReconciler(context.Background(), q, events.New(nullLogger()), nullLogger(), time.Now().UTC())
+	_, retry, err := reconcileOnce(q, events.New(nullLogger()))
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -337,7 +346,7 @@ func TestFileReconciler_DoesNotDoubleFireForSameEpisode(t *testing.T) {
 		}
 	})
 
-	_, retry, err := runFileExistenceReconciler(context.Background(), q, bus, nullLogger(), time.Now().UTC())
+	_, retry, err := reconcileOnce(q, bus)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -355,7 +364,7 @@ func TestFileReconciler_DoesNotDoubleFireForSameEpisode(t *testing.T) {
 // return, downstream queries would also fail and noise up the logs.
 func TestFileReconciler_ListFilesErrorReturns(t *testing.T) {
 	q := &reconcilerMockQuerier{listFilesErr: errors.New("db down")}
-	_, _, err := runFileExistenceReconciler(context.Background(), q, events.New(nullLogger()), nullLogger(), time.Now().UTC())
+	_, _, err := reconcileOnce(q, events.New(nullLogger()))
 	if err == nil {
 		t.Fatal("expected error when ListAllEpisodeFiles fails; got nil")
 	}
@@ -377,7 +386,7 @@ func TestFileReconciler_OtherFileStillPresentKeepsHasFile(t *testing.T) {
 			{ID: "ef-kept", EpisodeID: "ep-1", SeriesID: "show-1", Path: kept},
 		},
 	}
-	missing, retry, err := runFileExistenceReconciler(context.Background(), q, events.New(nullLogger()), nullLogger(), time.Now().UTC())
+	missing, retry, err := reconcileOnce(q, events.New(nullLogger()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +410,7 @@ func TestFileReconciler_AllFilesGoneFlipsHasFile(t *testing.T) {
 			{ID: "ef-b", EpisodeID: "ep-1", SeriesID: "show-1", Path: filepath.Join(tmp, "b.mkv")},
 		},
 	}
-	if _, _, err := runFileExistenceReconciler(context.Background(), q, events.New(nullLogger()), nullLogger(), time.Now().UTC()); err != nil {
+	if _, _, err := reconcileOnce(q, events.New(nullLogger())); err != nil {
 		t.Fatal(err)
 	}
 	if got := q.flipped(); len(got) != 1 || got[0].ID != "ep-1" || got[0].HasFile {
@@ -419,11 +428,58 @@ func TestFileReconciler_HeldEpisodeNoRetry(t *testing.T) {
 		},
 		completedGrabs: []db.GrabHistory{{ID: "g-1", SeriesID: "s-1", EpisodeID: ptrStr("ep-held")}},
 	}
-	_, retry, err := runFileExistenceReconciler(context.Background(), q, nil, nullLogger(), time.Now().UTC())
+	_, retry, err := reconcileOnce(q, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if retry != 0 {
 		t.Errorf("retries = %d for a held episode; want 0", retry)
+	}
+}
+
+// A stuck grab is asked about on every run but said once, and once more
+// when its episode has a file.
+func TestFileReconciler_SaysAStuckGrabOnce(t *testing.T) {
+	q := &reconcilerMockQuerier{
+		episodes: map[string]db.Episode{"ep-1": {ID: "ep-1", SeriesID: "s-1"}},
+		completedGrabs: []db.GrabHistory{
+			{ID: "g-1", SeriesID: "s-1", EpisodeID: ptrStr("ep-1"), ReleaseTitle: "Maul.S01E07"},
+		},
+	}
+	logger, logs := beaconlog.New(beaconlog.Config{Service: "pilot", Level: "debug"})
+	r := newFileReconciler(q, events.New(nullLogger()), logger)
+	run := func() {
+		t.Helper()
+		found, err := r.run(context.Background(), time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := q.episodes["ep-1"].HasFile; (found.retries == 0) != want {
+			t.Errorf("retries = %d with has_file %v", found.retries, want)
+		}
+	}
+	said := func() (out []string) {
+		for _, l := range logs.Buffer.Entries() {
+			if l.Level == "DEBUG" {
+				continue
+			}
+			if l.Fields["grab_id"] != "g-1" {
+				t.Errorf("no grab_id on %q: %v", l.Message, l.Fields)
+			}
+			out = append(out, l.Level)
+		}
+		return out
+	}
+	run()
+	run()
+	run()
+	if got := said(); len(got) != 1 || got[0] != "WARN" {
+		t.Fatalf("3 runs said %v, want one WARN", got)
+	}
+	q.episodes["ep-1"] = db.Episode{ID: "ep-1", SeriesID: "s-1", HasFile: true}
+	run()
+	run()
+	if got := said(); len(got) != 2 || got[1] != "INFO" {
+		t.Fatalf("after it resolved: %v, want WARN then INFO", got)
 	}
 }

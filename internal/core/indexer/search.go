@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -90,6 +91,8 @@ type Outcome struct {
 	// Searching means the indexer hasn't answered yet. Only seen in the
 	// snapshots of a search still running (see SearchStream).
 	Searching bool
+	// Took is how long the indexer needed, from the start of the search.
+	Took time.Duration
 }
 
 // SearchGroup is one search every indexer runs. Its Queries are tried in
@@ -157,6 +160,7 @@ func (s *Service) search(ctx context.Context, groups []SearchGroup, onUpdate fun
 		return Snapshot{Done: true}, nil
 	}
 
+	started := time.Now()
 	// Loaded once for the whole search, not once per snapshot or query.
 	fin := s.newFinisher(ctx, rows)
 
@@ -213,6 +217,7 @@ func (s *Service) search(ctx context.Context, groups []SearchGroup, onUpdate fun
 				t := byID[cfg.ID]
 				t.remaining--
 				t.outcome.Searching = t.remaining > 0
+				t.outcome.Took = time.Since(started)
 				switch {
 				case err == nil:
 					for _, r := range found {
@@ -266,6 +271,7 @@ func (s *Service) search(ctx context.Context, groups []SearchGroup, onUpdate fun
 func (s *Service) runGroup(ctx context.Context, cfg Config, g SearchGroup, interactive bool) ([]SearchResult, error) {
 	idx, err := s.cachedIndexer(cfg.Kind, cfg.ID, cfg.Settings)
 	if err != nil {
+		s.logAnswer(ctx, cfg, "search", 0, 0, err)
 		return nil, err
 	}
 
@@ -351,26 +357,7 @@ func (s *Service) searchOne(ctx context.Context, cfg Config, idx plugin.Indexer,
 	if ctx.Err() == nil {
 		s.health.record(cfg.ID, err != nil)
 	}
-	// Per-indexer timing on every search so a slow indexer is
-	// visible in `scripts/logs pilot | grep indexer.search`. Errors
-	// log at warn level (typical: timeout, Cloudflare 403, dead host);
-	// success at info.
-	if err != nil {
-		s.logger.Warn("indexer search failed",
-			"indexer", cfg.Name,
-			"kind", cfg.Kind,
-			"query", q.Query,
-			"duration_ms", elapsed.Milliseconds(),
-			"timeout_ms", timeout.Milliseconds(),
-			"error", err)
-	} else {
-		s.logger.Info("indexer search ok",
-			"indexer", cfg.Name,
-			"kind", cfg.Kind,
-			"query", q.Query,
-			"duration_ms", elapsed.Milliseconds(),
-			"results", len(releases))
-	}
+	s.logAnswer(ctx, cfg, "search", len(releases), elapsed, err, "query", q.Query)
 	// A deadline hit is almost always a Cloudflare-walled indexer
 	// mid-solve: Pulse keeps scraping after we hang up and caches
 	// the result, so a retry shortly succeeds instantly. Say that
@@ -381,24 +368,46 @@ func (s *Service) searchOne(ctx context.Context, cfg Config, idx plugin.Indexer,
 	return releases, err
 }
 
+// logAnswer logs how one indexer answered: at DEBUG, except when it
+// starts to fail or answers again after failing.
+func (s *Service) logAnswer(ctx context.Context, cfg Config, call string, results int, took time.Duration, err error, args ...any) {
+	args = append([]any{"indexer", cfg.Name, "indexer_id", cfg.ID, "call", call, "duration_ms", took.Milliseconds()}, args...)
+	if ctx.Err() != nil {
+		// The caller stopped waiting; that says nothing about the indexer.
+		s.logger.DebugContext(ctx, "indexer call abandoned", args...)
+		return
+	}
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("no answer within %s", took.Round(time.Second))
+		}
+		s.failing.Failed(ctx, cfg.ID, err, "indexer failed", args...)
+		return
+	}
+	args = append(args, "results", results)
+	s.logger.DebugContext(ctx, "indexer answered", args...)
+	s.failing.OK(ctx, cfg.ID, "indexer answers again", args...)
+}
+
 // GetRecent fetches the most recent releases from all enabled indexers via
 // their RSS feeds. Results from all indexers are merged and returned together.
-// Errors from individual indexers are collected; a combined error is returned
-// alongside any results that were gathered.
-func (s *Service) GetRecent(ctx context.Context) ([]SearchResult, error) {
+// An indexer that fails is logged and reported in its outcome; the error is
+// set only when none could be asked.
+func (s *Service) GetRecent(ctx context.Context) ([]SearchResult, []Outcome, error) {
 	rows, err := s.q.ListEnabledIndexers(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("listing enabled indexers: %w", err)
+		return nil, nil, fmt.Errorf("listing enabled indexers: %w", err)
 	}
 
 	if len(rows) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	type indexerResult struct {
 		indexerID   string
 		indexerName string
 		releases    []plugin.Release
+		took        time.Duration
 		err         error
 	}
 
@@ -423,21 +432,26 @@ func (s *Service) GetRecent(ctx context.Context) ([]SearchResult, error) {
 				}
 			}
 
+			began := time.Now()
 			sctx, cancel := context.WithTimeout(ctx, perIndexerSearchTimeout)
 			defer cancel()
 
 			if err := s.rl.Wait(sctx, cfg.ID, extractRateLimit(cfg.Settings)); err != nil {
+				s.logger.DebugContext(ctx, "indexer skipped: waiting for its rate limit took too long", "indexer", cfg.Name, "indexer_id", cfg.ID)
 				resultsCh <- indexerResult{indexerID: cfg.ID, indexerName: cfg.Name, err: err}
 				return
 			}
 			idx, err := s.cachedIndexer(cfg.Kind, cfg.ID, cfg.Settings)
 			if err != nil {
+				s.logAnswer(ctx, cfg, "rss", 0, 0, err)
 				resultsCh <- indexerResult{indexerID: cfg.ID, indexerName: cfg.Name, err: err}
 				return
 			}
 			started := time.Now()
 			releases, err := idx.GetRecent(sctx)
-			s.metrics.request(ctx, cfg.ID, "rss", time.Since(started), len(releases), err)
+			elapsed := time.Since(started)
+			s.metrics.request(ctx, cfg.ID, "rss", elapsed, len(releases), err)
+			s.logAnswer(ctx, cfg, "rss", len(releases), elapsed, err)
 			// A deadline hit is almost always a Cloudflare-walled indexer
 			// mid-solve: Pulse keeps scraping after we hang up and caches
 			// the result, so a retry shortly succeeds instantly. Say that
@@ -449,6 +463,7 @@ func (s *Service) GetRecent(ctx context.Context) ([]SearchResult, error) {
 				indexerID:   cfg.ID,
 				indexerName: cfg.Name,
 				releases:    releases,
+				took:        time.Since(began),
 				err:         err,
 			}
 		}(row)
@@ -458,29 +473,25 @@ func (s *Service) GetRecent(ctx context.Context) ([]SearchResult, error) {
 	close(resultsCh)
 
 	var allResults []SearchResult
-	var errs []error
+	outcomes := make([]Outcome, 0, len(rows))
 
 	for res := range resultsCh {
-		if res.err != nil {
-			errs = append(errs, fmt.Errorf("indexer %q: %w", res.indexerName, res.err))
-			continue
+		o := Outcome{IndexerID: res.indexerID, IndexerName: res.indexerName, Results: len(res.releases), Took: res.took}
+		switch {
+		case errors.Is(res.err, errSearchTimedOut):
+			o.Pending = true
+		case res.err != nil:
+			o.Error = res.err.Error()
 		}
+		outcomes = append(outcomes, o)
 		for _, r := range res.releases {
 			allResults = append(allResults, newSearchResult(r, res.indexerID, res.indexerName))
 		}
 	}
-
-	var combinedErr error
-	if len(errs) > 0 {
-		msgs := make([]string, len(errs))
-		for i, e := range errs {
-			msgs[i] = e.Error()
-		}
-		combinedErr = fmt.Errorf("%d indexer(s) failed: %v", len(errs), msgs)
-	}
+	sort.Slice(outcomes, func(i, j int) bool { return outcomes[i].IndexerName < outcomes[j].IndexerName })
 
 	s.applyReleaseProfiles(ctx, allResults)
 	s.applyLanguagePreference(ctx, allResults)
 
-	return allResults, combinedErr
+	return allResults, outcomes, nil
 }

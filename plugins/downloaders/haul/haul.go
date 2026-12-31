@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/beacon-stack/pilot/internal/httplog"
 	"github.com/beacon-stack/pilot/internal/registry"
 	"github.com/beacon-stack/pilot/internal/safedialer"
 	"github.com/beacon-stack/pilot/pkg/plugin"
@@ -68,7 +69,7 @@ func New(cfg Config) *Client {
 	}
 	return &Client{
 		cfg:  cfg,
-		http: &http.Client{Timeout: 30 * time.Second, Transport: safedialer.LANTransport()},
+		http: &http.Client{Timeout: 30 * time.Second, Transport: httplog.Transport("downloader", safedialer.LANTransport())},
 	}
 }
 
@@ -182,7 +183,8 @@ func (c *Client) Add(ctx context.Context, r plugin.Release) (string, error) {
 func (c *Client) resolveDownloadURL(ctx context.Context, downloadURL string) (string, error) {
 	// Use a client that doesn't follow redirects so we can intercept magnet redirects.
 	noRedirect := &http.Client{
-		Timeout: 30 * time.Second,
+		Timeout:   30 * time.Second,
+		Transport: httplog.Transport("downloader", http.DefaultTransport),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

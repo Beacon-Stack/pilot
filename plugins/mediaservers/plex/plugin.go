@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/beacon-stack/pilot/internal/httplog"
 	"github.com/beacon-stack/pilot/internal/registry"
 	"github.com/beacon-stack/pilot/internal/safedialer"
 	"github.com/beacon-stack/pilot/internal/serveraddr"
@@ -70,7 +71,7 @@ func New(cfg Config) *Server {
 	}
 	return &Server{
 		cfg:    cfg,
-		client: &http.Client{Timeout: 30 * time.Second, Transport: transport},
+		client: &http.Client{Timeout: 30 * time.Second, Transport: httplog.Transport("mediaserver", transport)},
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/beacon-stack/pilot/internal/httplog"
 	"github.com/beacon-stack/pilot/internal/redact"
 	"github.com/beacon-stack/pilot/internal/registry"
 	"github.com/beacon-stack/pilot/internal/safedialer"
@@ -147,7 +148,7 @@ func New(cfg Config) *Indexer {
 		cfg: cfg,
 		client: &http.Client{
 			Timeout:   30 * time.Second,
-			Transport: safedialer.LANTransport(),
+			Transport: httplog.Transport("indexer", safedialer.LANTransport()),
 		},
 	}
 }

@@ -3,7 +3,6 @@ package v1
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -28,7 +27,7 @@ type unmappedFolderBody struct {
 // RegisterUnmappedFolderRoutes registers the library-import review
 // endpoints. scan, when not nil, starts a library scan after a folder is
 // confirmed so its files are picked up right away.
-func RegisterUnmappedFolderRoutes(api huma.API, svc *unmapped.Service, scan func(), logger *slog.Logger) {
+func RegisterUnmappedFolderRoutes(api huma.API, svc *unmapped.Service, scan func()) {
 	const tag = "Library Import"
 
 	huma.Register(api, huma.Operation{
@@ -88,7 +87,7 @@ func RegisterUnmappedFolderRoutes(api huma.API, svc *unmapped.Service, scan func
 		if scan != nil {
 			scan()
 		}
-		logger.Info("added series from unmapped folder", "series_id", sr.ID, "title", sr.Title)
+		logChange(ctx, "added series from unmapped folder", "series_id", sr.ID, "title", sr.Title)
 		out := &struct {
 			Body struct {
 				SeriesID string `json:"series_id"`
@@ -116,6 +115,7 @@ func RegisterUnmappedFolderRoutes(api huma.API, svc *unmapped.Service, scan func
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to update the folder", err)
 		}
+		logChange(ctx, "unmapped folder ignored or not", "folder_id", input.ID, "ignored", input.Body.Ignored)
 		return nil, nil
 	})
 }

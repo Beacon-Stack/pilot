@@ -197,7 +197,7 @@ func (s *Service) restore(ctx context.Context, row dbgen.RemovedFile) {
 			s.logger.ErrorContext(ctx, "could not record why a restore failed", "id", row.ID, "error", err)
 		}
 	}
-	if err := s.bin.Restore(row.BinPath, row.Path); err != nil {
+	if err := s.bin.Restore(ctx, row.BinPath, row.Path); err != nil {
 		if errors.Is(err, recyclebin.ErrTaken) {
 			fail(fmt.Sprintf("a file is already at %s. Nothing was overwritten", row.Path))
 		} else {
@@ -212,7 +212,7 @@ func (s *Service) restore(ctx context.Context, row dbgen.RemovedFile) {
 	if err != nil {
 		s.logger.ErrorContext(ctx, "file moved back, but its record could not be made; moving it to the bin again",
 			"path", row.Path, "error", err)
-		if berr := s.bin.Restore(row.Path, row.BinPath); berr != nil {
+		if berr := s.bin.Restore(ctx, row.Path, row.BinPath); berr != nil {
 			s.logger.ErrorContext(ctx, "could not move the file back to the bin", "path", row.Path, "error", berr)
 			fail(fmt.Sprintf("the file is back at %s, but Pilot could not record it (%s). A library scan will find it", row.Path, err))
 			return

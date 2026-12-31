@@ -3,7 +3,6 @@ package jobs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -11,6 +10,8 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 
 	"github.com/beacon-stack/pilot/internal/core/blocklist"
 	"github.com/beacon-stack/pilot/internal/core/dbutil"
@@ -21,8 +22,10 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/language"
 	"github.com/beacon-stack/pilot/internal/core/quality"
 	"github.com/beacon-stack/pilot/internal/core/releaseprofile"
+	"github.com/beacon-stack/pilot/internal/core/searchlog"
 	"github.com/beacon-stack/pilot/internal/core/wanted"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/grablog"
 	"github.com/beacon-stack/pilot/internal/scheduler"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 )
@@ -54,25 +57,13 @@ func RSSSync(
 		Name:     "rss_sync",
 		Interval: 15 * time.Minute,
 		Fn: func(ctx context.Context) {
-			logger.Info("task started", "task", "rss_sync")
-			start := time.Now()
-
 			grabbed, err := runRSSSync(ctx, idxSvc, showQ, dlSvc, blocklistSvc, profiles, logger)
 			if err != nil {
 				scheduler.Fail(ctx)
-				logger.Warn("task failed",
-					"task", "rss_sync",
-					"error", err,
-					"duration_ms", time.Since(start).Milliseconds(),
-				)
+				logger.ErrorContext(ctx, "task failed", "error", err)
 				return
 			}
-
-			logger.Info("task finished",
-				"task", "rss_sync",
-				"grabbed", grabbed,
-				"duration_ms", time.Since(start).Milliseconds(),
-			)
+			scheduler.Report(ctx, grabbed > 0, "grabbed", grabbed)
 		},
 	}
 }
@@ -86,26 +77,33 @@ func runRSSSync(
 	profiles ProfileGetter,
 	logger *slog.Logger,
 ) (int, error) {
-	// 1. Fetch recent releases from all enabled indexers.
-	releases, fetchErr := idxSvc.GetRecent(ctx)
-	if fetchErr != nil {
-		// Non-fatal: partial results from other indexers may still be useful.
-		logger.Warn("some indexers failed during RSS fetch", "error", fetchErr)
+	ctx = searchlog.Because(ctx, searchlog.RSS)
+	tally := searchlog.Start(beaconlog.Component(logger, "search"))
+
+	// 1. Fetch recent releases from all enabled indexers. The indexer
+	// service logs the ones that fail; the others' releases still count.
+	releases, outcomes, err := idxSvc.GetRecent(ctx)
+	if err != nil {
+		logger.ErrorContext(ctx, "rss_sync: could not read the indexers", "error", err)
 	}
 	// Releases held back by the delay profile on earlier runs compete with
 	// this run's releases (see mergePending).
 	delayProfile, err := delay.NewStore(q).Get(ctx)
 	if err != nil {
-		logger.Warn("rss_sync: could not load delay profile; using no delay", "error", err)
+		logger.WarnContext(ctx, "rss_sync: could not load delay profile; using no delay", "error", err)
 		delayProfile = delay.Default()
 	}
 	now := time.Now().UTC()
 	pendingRows, err := q.ListPendingReleases(ctx)
 	if err != nil {
-		logger.Warn("rss_sync: could not list pending releases", "error", err)
+		logger.WarnContext(ctx, "rss_sync: could not list pending releases", "error", err)
 	}
-	releases, pendingEligible := mergePending(releases, pendingRows, logger)
+	releases, pendingEligible := mergePending(ctx, releases, pendingRows, logger)
+	tally.Found(len(releases), outcomes)
 	if len(releases) == 0 {
+		if len(outcomes) > 0 {
+			tally.Finish(ctx, "result", "no_results")
+		}
 		return 0, nil
 	}
 
@@ -115,6 +113,7 @@ func runRSSSync(
 		return 0, fmt.Errorf("listing monitored series: %w", err)
 	}
 	if len(series) == 0 {
+		tally.Finish(ctx, "result", "no_monitored_series")
 		return 0, nil
 	}
 
@@ -152,7 +151,7 @@ func runRSSSync(
 		// Non-fatal: log and continue with active-only dedup. Worst case
 		// we miss the second-line guardrail and rely on the unique index
 		// (QW4) to backstop.
-		logger.Warn("rss_sync: could not build recently-completed set", "error", err)
+		logger.WarnContext(ctx, "rss_sync: could not build recently-completed set", "error", err)
 		recentlyCompletedEpisodes = map[string]bool{}
 	}
 
@@ -182,6 +181,7 @@ func runRSSSync(
 			return err == nil && blocked
 		},
 		logger: logger,
+		search: tally,
 	})
 
 	// 6. Hold picks still inside their delay as pending; grab the rest.
@@ -202,8 +202,10 @@ func runRSSSync(
 	}
 
 	var grabbed int
+	var grabbedTitles []string
 	for _, pick := range toGrab {
 		rel, matched, ep := pick.Release, pick.Series, pick.Episode
+		ctx := grablog.For(ctx, matched.ID, &ep.ID, nil)
 		sn, epNum := int(ep.SeasonNumber), int(ep.EpisodeNumber)
 		// Whatever was pending for this episode is replaced by this grab.
 		_ = q.DeletePendingReleaseByEpisode(ctx, ep.ID)
@@ -211,18 +213,7 @@ func runRSSSync(
 		// Submit to a download client.
 		dcID, itemID, err := dlSvc.Add(ctx, rel.Release, nil)
 		if err != nil {
-			if errors.Is(err, downloader.ErrNoCompatibleClient) {
-				logger.Warn("rss_sync: no download client configured for protocol",
-					"series_id", matched.ID,
-					"protocol", rel.Protocol,
-				)
-			} else {
-				logger.Warn("rss_sync: could not submit release to download client",
-					"series_id", matched.ID,
-					"release", rel.Title,
-					"error", err,
-				)
-			}
+			// The downloader has logged which client refused it, and why.
 			continue
 		}
 
@@ -238,12 +229,13 @@ func runRSSSync(
 			UncheckedSeeds: rel.ListedSeeds(),
 		})
 		if grabErr != nil {
-			logger.Warn("rss_sync: could not record grab history",
-				"series_id", matched.ID,
+			logger.WarnContext(ctx, "rss_sync: could not record grab history",
 				"release", rel.Title,
 				"error", grabErr,
 			)
 			// Don't skip the count — we submitted it successfully.
+		} else {
+			ctx = grablog.With(ctx, grab)
 		}
 
 		// Update grab with the download client assignment if we have a grab row.
@@ -253,24 +245,32 @@ func runRSSSync(
 				ClientItemID:     dbutil.NullableString(itemID),
 				ID:               grab.ID,
 			}); err != nil {
-				logger.Warn("rss_sync: could not update grab download client",
-					"grab_id", grab.ID,
-					"error", err,
-				)
+				logger.WarnContext(ctx, "rss_sync: could not update grab download client",
+					"release", rel.Title, "error", err)
 			}
 		}
 
-		logger.Info("rss_sync: auto-grabbed episode",
-			"series_id", matched.ID,
-			"series_title", matched.Title,
+		logger.InfoContext(ctx, "rss_sync: auto-grabbed episode",
+			"series", matched.Title,
 			"season", sn,
 			"episode", epNum,
 			"release", rel.Title,
+			"indexer", rel.IndexerName,
 			"quality", rel.Quality.Name,
 			"upgrade", pick.Upgrade,
+			"item_id", itemID,
 		)
 		grabbed++
+		grabbedTitles = append(grabbedTitles, rel.Title)
 	}
+
+	result := "nothing_wanted"
+	if grabbed > 0 {
+		result = "grabbed"
+	} else if len(toHold) > 0 {
+		result = "held_by_delay_profile"
+	}
+	tally.Finish(ctx, "result", result, "grabbed", grabbed, "held", len(toHold), "releases", grabbedTitles)
 
 	return grabbed, nil
 }
@@ -305,6 +305,7 @@ type rssEnv struct {
 	blocked           func(ctx context.Context, guid string) bool
 	delay             delay.Profile
 	logger            *slog.Logger
+	search            *searchlog.Search // counts what was passed over
 }
 
 // rssPick is one release chosen for one episode.
@@ -332,7 +333,7 @@ func rssRanksAbove(a, b indexer.SearchResult, d delay.Profile) bool {
 // they compete with new releases, and returns when each may be grabbed
 // (by GUID). Their stored eligible_at is used, not a recomputed one: the
 // stored release's age is from when it was first seen.
-func mergePending(releases []indexer.SearchResult, rows []db.PendingRelease, logger *slog.Logger) ([]indexer.SearchResult, map[string]time.Time) {
+func mergePending(ctx context.Context, releases []indexer.SearchResult, rows []db.PendingRelease, logger *slog.Logger) ([]indexer.SearchResult, map[string]time.Time) {
 	eligible := make(map[string]time.Time, len(rows))
 	seen := make(map[string]bool, len(releases))
 	for _, r := range releases {
@@ -341,7 +342,7 @@ func mergePending(releases []indexer.SearchResult, rows []db.PendingRelease, log
 	for _, row := range rows {
 		var rel indexer.SearchResult
 		if err := json.Unmarshal([]byte(row.ReleaseJson), &rel); err != nil {
-			logger.Warn("rss_sync: unreadable pending release", "id", row.ID, "error", err)
+			logger.WarnContext(ctx, "rss_sync: unreadable pending release", "id", row.ID, "error", err)
 			continue
 		}
 		at, err := time.Parse(time.RFC3339, row.EligibleAt)
@@ -396,11 +397,11 @@ func holdPending(ctx context.Context, q db.Querier, p rssPick, at time.Time, log
 		EligibleAt:   at.UTC().Format(time.RFC3339),
 		AddedAt:      time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
-		logger.Warn("rss_sync: could not store pending release", "release", p.Release.Title, "error", err)
+		logger.WarnContext(ctx, "rss_sync: could not store pending release", "release", p.Release.Title, "error", err)
 		return
 	}
-	logger.Info("rss_sync: holding release for the delay profile",
-		"release", p.Release.Title, "episode_id", p.Episode.ID, "eligible_at", at.UTC().Format(time.RFC3339))
+	logger.InfoContext(grablog.For(ctx, p.Series.ID, &p.Episode.ID, nil), "rss_sync: holding release for the delay profile",
+		"release", p.Release.Title, "eligible_at", at.UTC().Format(time.RFC3339))
 }
 
 // selectRSSGrabs decides which RSS releases to grab. For each monitored
@@ -422,10 +423,12 @@ func selectRSSGrabs(ctx context.Context, releases []indexer.SearchResult, env rs
 	for _, rel := range releases {
 		sn, epNum, ok := extractEpisodeNumbers(rel.Title)
 		if !ok {
-			continue // no S##E## pattern found — skip
+			env.search.Reject(ctx, rel, "no_episode_number")
+			continue
 		}
 		matched, ok := matchSeriesTitle(normalizeRSSTitle(rel.Title), env.seriesByTitle)
 		if !ok {
+			env.search.Reject(ctx, rel, "series_not_in_library")
 			continue
 		}
 
@@ -434,31 +437,43 @@ func selectRSSGrabs(ctx context.Context, releases []indexer.SearchResult, env rs
 			var err error
 			eps, err = env.episodes(ctx, matched.ID)
 			if err != nil {
-				env.logger.Warn("rss_sync: could not list episodes", "series_id", matched.ID, "error", err)
+				env.logger.WarnContext(ctx, "rss_sync: could not list episodes", "series_id", matched.ID, "error", err)
 			}
 			episodesBySeries[matched.ID] = eps
 		}
 		ep, found := findEpisode(eps, sn, epNum)
-		if !found || !ep.Monitored {
+		if !found {
+			env.search.Reject(ctx, rel, "unknown_episode")
+			continue
+		}
+		ctx := grablog.For(ctx, matched.ID, &ep.ID, nil)
+		if !ep.Monitored {
+			env.search.Reject(ctx, rel, "not_monitored")
 			continue
 		}
 		if ep.HeldSince != nil {
+			env.search.Reject(ctx, rel, "held")
 			continue // its file was removed on request; fetched again only when a person asks
 		}
 		// Per-episode guards. See the cohort comment in runRSSSync.
 		if env.active[ep.ID] || env.recentlyCompleted[ep.ID] {
+			env.search.Reject(ctx, rel, "already_downloading")
 			continue
 		}
 		if env.blocked(ctx, rel.GUID) {
+			env.search.Reject(ctx, rel, "blocklisted")
 			continue
 		}
 		if !env.delay.Allows(rel.Protocol) {
+			env.search.Reject(ctx, rel, "protocol_off")
 			continue // protocol turned off in the delay profile
 		}
 		if hasFilterReason(rel.FilterReasons, releaseprofile.FilterReason) {
+			env.search.Reject(ctx, rel, "release_profile")
 			continue // rejected by a release profile (tagged in GetRecent)
 		}
 		if hasFilterReason(rel.FilterReasons, language.FilterReason) {
+			env.search.Reject(ctx, rel, "unwanted_language")
 			continue // in no wanted language (tagged in GetRecent)
 		}
 
@@ -467,7 +482,7 @@ func selectRSSGrabs(ctx context.Context, releases []indexer.SearchResult, env rs
 			if !currentLoaded[ep.ID] {
 				cq, err := env.currentQuality(ctx, ep.ID)
 				if err != nil {
-					env.logger.Warn("rss_sync: could not read current file quality", "episode_id", ep.ID, "error", err)
+					env.logger.WarnContext(ctx, "rss_sync: could not read current file quality", "episode_id", ep.ID, "error", err)
 				}
 				current[ep.ID], currentLoaded[ep.ID] = cq, true
 			}
@@ -475,11 +490,13 @@ func selectRSSGrabs(ctx context.Context, releases []indexer.SearchResult, env rs
 			if cur == nil {
 				// has_file is set but no file record is readable: don't
 				// guess. The file reconciler will sort the record out.
+				env.search.Reject(ctx, rel, "current_quality_unknown")
 				continue
 			}
 		}
 
 		if profileFailed[matched.QualityProfileID] {
+			env.search.Reject(ctx, rel, "quality_profile_unreadable")
 			continue
 		}
 		prof, loaded := profiles[matched.QualityProfileID]
@@ -487,17 +504,17 @@ func selectRSSGrabs(ctx context.Context, releases []indexer.SearchResult, env rs
 			var err error
 			prof, err = env.profile(ctx, matched.QualityProfileID)
 			if err != nil {
-				env.logger.Warn("rss_sync: could not load quality profile; skipping series",
+				env.logger.WarnContext(ctx, "rss_sync: could not load quality profile; skipping series",
 					"series_id", matched.ID, "profile_id", matched.QualityProfileID, "error", err)
 				profileFailed[matched.QualityProfileID] = true
+				env.search.Reject(ctx, rel, "quality_profile_unreadable")
 				continue
 			}
 			profiles[matched.QualityProfileID] = prof
 		}
 
 		if ok, why := decision.Evaluate(rel.Quality, cur, prof); !ok {
-			env.logger.Debug("rss_sync: release rejected",
-				"release", rel.Title, "episode_id", ep.ID, "reason", why)
+			env.search.Reject(ctx, rel, why)
 			continue
 		}
 
@@ -506,7 +523,10 @@ func selectRSSGrabs(ctx context.Context, releases []indexer.SearchResult, env rs
 		if !seen {
 			order = append(order, ep.ID)
 		} else if !rssRanksAbove(rel, prev.Release, env.delay) {
+			env.search.Reject(ctx, rel, "a_better_release_was_found")
 			continue
+		} else {
+			env.search.Reject(ctx, prev.Release, "a_better_release_was_found")
 		}
 		best[ep.ID] = pick
 	}

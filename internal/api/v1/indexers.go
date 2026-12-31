@@ -154,6 +154,7 @@ func RegisterIndexerRoutes(api huma.API, svc *indexer.Service) {
 		if err != nil {
 			return nil, huma.NewError(http.StatusBadRequest, "failed to create indexer", err)
 		}
+		logChange(ctx, "indexer created", "indexer_id", cfg.ID, "indexer", cfg.Name, "kind", cfg.Kind, "enabled", cfg.Enabled)
 		return &indexerOutput{Body: indexerToBody(cfg)}, nil
 	})
 
@@ -190,6 +191,7 @@ func RegisterIndexerRoutes(api huma.API, svc *indexer.Service) {
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to update indexer", err)
 		}
+		logChange(ctx, "indexer changed", "indexer_id", cfg.ID, "indexer", cfg.Name, "kind", cfg.Kind, "enabled", cfg.Enabled)
 		return &indexerOutput{Body: indexerToBody(cfg)}, nil
 	})
 
@@ -202,12 +204,14 @@ func RegisterIndexerRoutes(api huma.API, svc *indexer.Service) {
 		Tags:          []string{"Indexers"},
 		DefaultStatus: http.StatusNoContent,
 	}, func(ctx context.Context, input *indexerDeleteInput) (*indexerDeleteOutput, error) {
+		old, _ := svc.Get(ctx, input.ID) // for its name in the log
 		if err := svc.Delete(ctx, input.ID); err != nil {
 			if errors.Is(err, indexer.ErrNotFound) {
 				return nil, huma.Error404NotFound("indexer not found")
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to delete indexer", err)
 		}
+		logChange(ctx, "indexer deleted", "indexer_id", input.ID, "indexer", old.Name)
 		return &indexerDeleteOutput{}, nil
 	})
 
@@ -219,16 +223,20 @@ func RegisterIndexerRoutes(api huma.API, svc *indexer.Service) {
 		Summary:     "Test indexer connectivity",
 		Tags:        []string{"Indexers"},
 	}, func(ctx context.Context, input *indexerTestInput) (*indexerTestOutput, error) {
+		cfg, _ := svc.Get(ctx, input.ID) // for its name in the log
+		about := []any{"indexer_id", input.ID, "indexer", cfg.Name}
 		err := svc.Test(ctx, input.ID)
 		if err != nil {
 			if errors.Is(err, indexer.ErrNotFound) {
 				return nil, huma.Error404NotFound("indexer not found")
 			}
+			logTest(ctx, "indexer", err, about...)
 			out := &indexerTestOutput{}
 			out.Body.OK = false
 			out.Body.Message = err.Error()
 			return out, nil
 		}
+		logTest(ctx, "indexer", nil, about...)
 		out := &indexerTestOutput{}
 		out.Body.OK = true
 		return out, nil

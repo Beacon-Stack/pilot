@@ -60,7 +60,7 @@ func TestRequestBody(t *testing.T) {
 		return Endpoint{URL: srv.URL, APIKey: "k"}, true, nil
 	}, nil, quiet())
 
-	c.Imported(Video{
+	c.Imported(context.Background(), Video{
 		FileID: "file-1", Path: "/data/tv/Show/Season 01/Show.S01E02.mkv", Episode: true,
 		Title: "Show", Year: 2022, Season: 1, Number: 2, EpisodeTitle: "Second", TVDBID: "81189", TMDBID: "1396",
 		ReleaseName: "Show.S01E02.1080p.WEB.x264-GRP", ReleaseGroup: "GRP",
@@ -96,9 +96,9 @@ func TestMovedAndRemoved(t *testing.T) {
 	srv, calls := fakeMorse(t)
 	c := New("pilot", func(context.Context) (Endpoint, bool, error) { return Endpoint{URL: srv.URL}, true, nil }, nil, quiet())
 
-	c.Moved("/data/tv/a.mkv", "/data/tv/b.mkv")
+	c.Moved(context.Background(), "/data/tv/a.mkv", "/data/tv/b.mkv")
 	c.Wait()
-	c.Removed("file-1", true)
+	c.Removed(context.Background(), "file-1", true)
 	c.Wait()
 
 	got := calls()
@@ -118,9 +118,9 @@ func TestMovedAndRemoved(t *testing.T) {
 
 func TestNoSubtitleServiceDoesNothing(t *testing.T) {
 	var nilClient *Client
-	nilClient.Imported(Video{Path: "/data/x.mkv"}) // must not panic
-	nilClient.Moved("a", "b")
-	nilClient.Removed("f", false)
+	nilClient.Imported(context.Background(), Video{Path: "/data/x.mkv"}) // must not panic
+	nilClient.Moved(context.Background(), "a", "b")
+	nilClient.Removed(context.Background(), "f", false)
 	nilClient.Wait()
 	if New("pilot", nil, nil, quiet()) != nil {
 		t.Fatal("no finder should give a nil client")
@@ -128,15 +128,15 @@ func TestNoSubtitleServiceDoesNothing(t *testing.T) {
 
 	lookups := 0
 	c := New("pilot", func(context.Context) (Endpoint, bool, error) { lookups++; return Endpoint{}, false, nil }, nil, quiet())
-	c.Imported(Video{Path: "/data/x.mkv"})
+	c.Imported(context.Background(), Video{Path: "/data/x.mkv"})
 	c.Wait()
-	c.Imported(Video{Path: "/data/y.mkv"})
+	c.Imported(context.Background(), Video{Path: "/data/y.mkv"})
 	c.Wait()
 	if lookups != 1 {
 		t.Fatalf("looked Morse up %d times, want 1: 'none registered' is cached", lookups)
 	}
 
 	failing := New("pilot", func(context.Context) (Endpoint, bool, error) { return Endpoint{}, false, errors.New("pulse down") }, nil, quiet())
-	failing.Imported(Video{Path: "/data/x.mkv"}) // logged, not fatal
+	failing.Imported(context.Background(), Video{Path: "/data/x.mkv"}) // logged, not fatal
 	failing.Wait()
 }

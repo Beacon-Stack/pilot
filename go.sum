@@ -2,8 +2,8 @@ github.com/PuerkitoBio/goquery v1.12.0 h1:pAcL4g3WRXekcB9AU/y1mbKez2dbY2AajVhtkO
 github.com/PuerkitoBio/goquery v1.12.0/go.mod h1:802ej+gV2y7bbIhOIoPY5sT183ZW0YFofScC4q/hIpQ=
 github.com/andybalholm/cascadia v1.3.3 h1:AG2YHrzJIm4BZ19iwJ/DAua6Btl3IwJX+VI4kktS1LM=
 github.com/andybalholm/cascadia v1.3.3/go.mod h1:xNd9bqTn98Ln4DwST8/nG+H0yuB8Hmgu1YHNnWw0GeA=
-github.com/beacon-stack/pulse v0.5.1-0.20261229014001-2c7f5488fd89 h1:jXH0xeNCp6sty2W01CBgX4GbDeLq3myWzvkv9g9exUc=
-github.com/beacon-stack/pulse v0.5.1-0.20261229014001-2c7f5488fd89/go.mod h1:hsF11O25qapEn51D7IfVpvKa5iZ0a0QplO7QN12Mlm0=
+github.com/beacon-stack/pulse v0.5.1-0.20261231204016-b117d7408f72 h1:hJCyEWigz247owpgpvVpCf77Stpv7Mc7UG7aAmvqcOE=
+github.com/beacon-stack/pulse v0.5.1-0.20261231204016-b117d7408f72/go.mod h1:hsF11O25qapEn51D7IfVpvKa5iZ0a0QplO7QN12Mlm0=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=

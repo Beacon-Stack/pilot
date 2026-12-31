@@ -40,6 +40,7 @@ func RegisterDisplaySettingsRoutes(api huma.API, store *availability.DisplaySett
 		if err := store.Set(ctx, availability.Display(input.Body)); err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to save the display settings", err)
 		}
+		logChange(ctx, "display settings changed", "settings", input.Body)
 		return &struct{ Body displaySettingsBody }{Body: input.Body}, nil
 	})
 }

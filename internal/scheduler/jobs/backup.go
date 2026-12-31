@@ -20,12 +20,10 @@ func ScheduledBackup(svc *backup.Service, logger *slog.Logger) scheduler.Job {
 			made, err := svc.RunScheduled(ctx)
 			if err != nil {
 				scheduler.Fail(ctx)
-				logger.Warn("scheduled backup failed", "error", err)
+				logger.ErrorContext(ctx, "scheduled backup failed", "folder", svc.Dir(), "error", err)
 				return
 			}
-			if made {
-				logger.Info("scheduled backup made", "folder", svc.Dir())
-			}
+			scheduler.Report(ctx, made, "backup_made", made)
 		},
 	}
 }

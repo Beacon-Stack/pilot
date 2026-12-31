@@ -236,7 +236,7 @@ func (s *Service) Add(ctx context.Context, req AddRequest) (Series, error) {
 	// don't, the empty list is fine.
 	altTitles, altErr := s.meta.GetAlternativeTitles(ctx, req.TMDBID)
 	if altErr != nil {
-		s.logger.Warn("series add: alternate titles fetch failed (continuing)",
+		s.logger.WarnContext(ctx, "series add: alternate titles fetch failed (continuing)",
 			"tmdb_id", req.TMDBID, "error", altErr)
 		altTitles = nil
 	}
@@ -272,7 +272,7 @@ func (s *Service) Add(ctx context.Context, req AddRequest) (Series, error) {
 	// ("Show - 48") returns zero results because we'd only emit S01E48.
 	if seriesType == "standard" && s.anime != nil && s.anime.IsAnime(req.TMDBID) {
 		seriesType = "anime"
-		s.logger.Info("series add: auto-detected as anime via anime-list",
+		s.logger.InfoContext(ctx, "series add: auto-detected as anime via anime-list",
 			"tmdb_id", req.TMDBID, "title", detail.Title)
 	}
 
@@ -367,7 +367,7 @@ func (s *Service) Add(ctx context.Context, req AddRequest) (Series, error) {
 		// Fetch episodes for this season from the provider.
 		epDetails, err := s.meta.GetSeasonEpisodes(ctx, req.TMDBID, ss.SeasonNumber)
 		if err != nil {
-			s.logger.Warn("failed to fetch season episodes",
+			s.logger.WarnContext(ctx, "failed to fetch season episodes",
 				"series_tmdb_id", req.TMDBID,
 				"season", ss.SeasonNumber,
 				"error", err,
@@ -442,7 +442,7 @@ func (s *Service) Add(ctx context.Context, req AddRequest) (Series, error) {
 		})
 	}
 
-	s.logger.Info("series added", "id", seriesID, "title", detail.Title, "tmdb_id", detail.ID)
+	s.logger.InfoContext(ctx, "series added", "series_id", seriesID, "title", detail.Title, "tmdb_id", detail.ID)
 	return result, nil
 }
 

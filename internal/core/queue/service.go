@@ -11,6 +11,8 @@ import (
 
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/events"
+	"github.com/beacon-stack/pilot/internal/failing"
+	"github.com/beacon-stack/pilot/internal/grablog"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 )
 
@@ -62,6 +64,7 @@ type Service struct {
 	paths      PathMapper
 	health     healthBook
 	seeds      SeedRecorder
+	failing    *failing.Tracker // download clients not answering, by id
 }
 
 // SeedRecorder is told the seed count trackers report for a download,
@@ -84,7 +87,7 @@ func (s *Service) SetFailureHandler(h FailureHandler) { s.failures = h }
 
 // NewService creates a new queue Service.
 func NewService(q db.Querier, downloader DownloaderClient, bus *events.Bus, logger *slog.Logger) *Service {
-	return &Service{q: q, downloader: downloader, bus: bus, logger: logger}
+	return &Service{q: q, downloader: downloader, bus: bus, logger: logger, failing: failing.New(logger)}
 }
 
 // GetQueue returns all active downloads (those with a client_item_id that are
@@ -123,6 +126,7 @@ func (s *Service) RemoveFromQueue(ctx context.Context, grabID string, deleteFile
 	if err != nil {
 		return fmt.Errorf("grab %q not found: %w", grabID, err)
 	}
+	ctx = grablog.With(ctx, grab)
 	if grab.DownloadClientID == nil || grab.ClientItemID == nil {
 		return errors.New("grab has no associated download client")
 	}
@@ -139,6 +143,7 @@ func (s *Service) RemoveFromQueue(ctx context.Context, grabID string, deleteFile
 	if err := s.q.MarkGrabRemoved(ctx, grabID); err != nil {
 		return fmt.Errorf("marking grab as removed: %w", err)
 	}
+	s.logger.InfoContext(ctx, "download removed from the queue", "release", grab.ReleaseTitle, "client", client.Name(), "files_deleted", deleteFiles)
 	return nil
 }
 
@@ -170,10 +175,8 @@ func (s *Service) PollAndUpdate(ctx context.Context) error {
 
 	for clientID, clientGrabs := range byClient {
 		if err := s.pollClient(ctx, clientID, clientGrabs); err != nil {
-			s.logger.Warn("queue poll failed for client",
-				"client_id", clientID,
-				"error", err,
-			)
+			s.failing.Failed(ctx, clientID, err, "download client could not be set up",
+				"client_id", clientID, "downloads", len(clientGrabs))
 		}
 	}
 	return nil
@@ -185,10 +188,20 @@ func (s *Service) pollClient(ctx context.Context, clientID string, grabs []db.Gr
 		return fmt.Errorf("getting client %q: %w", clientID, err)
 	}
 
+	start := time.Now()
+	answered, changed := 0, 0
+	defer func() {
+		s.logger.DebugContext(ctx, "queue polled", "client", client.Name(), "client_id", clientID,
+			"downloads", len(grabs), "answered", answered, "changed", changed,
+			"duration_ms", time.Since(start).Milliseconds())
+	}()
+
+	pollCtx := ctx
 	for _, g := range grabs {
 		if g.ClientItemID == nil {
 			continue
 		}
+		ctx := grablog.With(pollCtx, g)
 
 		item, err := client.Status(ctx, *g.ClientItemID)
 		if err != nil {
@@ -200,30 +213,31 @@ func (s *Service) pollClient(ctx context.Context, clientID string, grabs []db.Gr
 			// stuck on the old grab in the UI's "downloading" state. See
 			// the ErrItemNotFound contract in pkg/plugin/downloader.go.
 			if errors.Is(err, plugin.ErrItemNotFound) {
-				s.logger.Info("queue: item gone from download client, marking grab removed",
-					"grab_id", g.ID,
-					"series_id", g.SeriesID,
+				answered++
+				changed++
+				s.logger.InfoContext(ctx, "queue: item gone from download client, marking grab removed",
+					"client", client.Name(),
 					"release", g.ReleaseTitle,
 					"client_id", clientID,
 					"client_item_id", *g.ClientItemID,
 				)
 				if mErr := s.q.MarkGrabRemoved(ctx, g.ID); mErr != nil {
-					s.logger.Warn("queue: failed to mark grab removed",
-						"grab_id", g.ID,
+					s.logger.WarnContext(ctx, "queue: failed to mark grab removed",
+						"release", g.ReleaseTitle,
 						"error", mErr,
 					)
 				}
 				continue
 			}
-			// Transient error — log at debug and retry next poll cycle.
-			// A brief haul restart or network blip must not clear the queue.
-			s.logger.Debug("could not get status for item",
-				"client_id", clientID,
-				"client_item_id", *g.ClientItemID,
-				"error", err,
-			)
+			// Transient error: retry next poll cycle. A brief haul restart
+			// or network blip must not clear the queue.
+			s.failing.Failed(ctx, clientID, err, "download client did not answer a status check",
+				"client", client.Name(), "client_id", clientID, "release", g.ReleaseTitle)
 			continue
 		}
+
+		answered++
+		s.failing.OK(ctx, clientID, "download client answers again", "client", client.Name(), "client_id", clientID)
 
 		s.measure(ctx, client, g, item.Status)
 
@@ -237,12 +251,14 @@ func (s *Service) pollClient(ctx context.Context, clientID string, grabs []db.Gr
 			DownloadStatus:  newStatus,
 			DownloadedBytes: item.Downloaded,
 		}); err != nil {
-			s.logger.Warn("failed to update grab status",
-				"grab_id", g.ID,
+			s.logger.WarnContext(ctx, "failed to update grab status",
+				"release", g.ReleaseTitle, "status", newStatus,
 				"error", err,
 			)
 			continue
 		}
+
+		changed++
 
 		// Fire events on terminal state transitions.
 		if g.DownloadStatus != newStatus {
@@ -250,11 +266,11 @@ func (s *Service) pollClient(ctx context.Context, clientID string, grabs []db.Gr
 			if s.paths != nil {
 				contentPath = s.paths.Map(ctx, clientID, contentPath)
 			}
-			s.fireTransitionEvent(ctx, g, newStatus, contentPath)
+			s.fireTransitionEvent(ctx, g, newStatus, contentPath, item.Error)
 			if plugin.DownloadStatus(newStatus) == plugin.StatusFailed && s.failures != nil {
 				if err := s.failures.HandleDownloadFailed(ctx, g, item.Error); err != nil {
-					s.logger.Warn("queue: handling failed download",
-						"grab_id", g.ID,
+					s.logger.WarnContext(ctx, "queue: handling failed download",
+						"release", g.ReleaseTitle,
 						"error", err,
 					)
 				}
@@ -277,7 +293,7 @@ func (s *Service) measure(ctx context.Context, client plugin.DownloadClient, g d
 	}
 	t, err := reporter.Transfer(ctx, *g.ClientItemID)
 	if err != nil {
-		s.logger.Debug("queue: could not measure download", "grab_id", g.ID, "error", err)
+		s.logger.DebugContext(ctx, "queue: could not measure download", "release", g.ReleaseTitle, "error", err)
 		return
 	}
 	if s.seeds != nil && t.TrackerKnown && g.IndexerID != nil {
@@ -289,17 +305,18 @@ func (s *Service) measure(ctx context.Context, client plugin.DownloadClient, g d
 	prev, had := s.health.get(g.ID)
 	s.health.set(g.ID, h)
 	if h.Slow && (!had || !prev.Slow) {
-		s.logger.Warn("queue: download is slow",
-			"grab_id", g.ID, "series_id", g.SeriesID, "release", g.ReleaseTitle, "reason", h.Reason)
+		s.logger.WarnContext(ctx, "queue: download is slow",
+			"release", g.ReleaseTitle, "reason", h.Reason)
 	}
 }
 
-func (s *Service) fireTransitionEvent(ctx context.Context, g db.GrabHistory, newStatus, contentPath string) {
+func (s *Service) fireTransitionEvent(ctx context.Context, g db.GrabHistory, newStatus, contentPath, clientError string) {
 	if s.bus == nil {
 		return
 	}
 	switch plugin.DownloadStatus(newStatus) {
 	case plugin.StatusCompleted:
+		s.logger.InfoContext(ctx, "download completed", "release", g.ReleaseTitle, "path", contentPath, "bytes", g.Size)
 		s.bus.Publish(ctx, events.Event{
 			Type:   events.TypeDownloadDone,
 			ShowID: g.SeriesID,
@@ -309,17 +326,11 @@ func (s *Service) fireTransitionEvent(ctx context.Context, g db.GrabHistory, new
 				"content_path": contentPath,
 			},
 		})
-		s.logger.Info("download completed",
-			"series_id", g.SeriesID,
-			"release", g.ReleaseTitle,
-		)
 	case plugin.StatusFailed:
-		s.logger.Warn("download failed",
-			"series_id", g.SeriesID,
-			"release", g.ReleaseTitle,
-		)
+		s.logger.WarnContext(ctx, "download failed", "release", g.ReleaseTitle, "error", clientError)
 	default:
 		// StatusQueued, StatusDownloading, StatusPaused — no event to fire.
+		s.logger.DebugContext(ctx, "download status changed", "release", g.ReleaseTitle, "from", g.DownloadStatus, "to", newStatus)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/beacon-stack/pilot/internal/httplog"
 	"github.com/beacon-stack/pilot/internal/updatecheck"
 	"github.com/beacon-stack/pilot/internal/version"
 )
@@ -30,7 +31,7 @@ type releasesOutput struct {
 var updateChecker = &updatecheck.Checker{
 	Repo:      "beacon-stack/pilot",
 	UserAgent: "Pilot/" + version.Version,
-	Client:    &http.Client{Timeout: 10 * time.Second},
+	Client:    &http.Client{Timeout: 10 * time.Second, Transport: httplog.Transport("api", http.DefaultTransport)},
 }
 
 // RegisterUpdateRoutes registers GET /api/v1/system/updates.

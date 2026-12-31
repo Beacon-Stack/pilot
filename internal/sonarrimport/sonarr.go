@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/beacon-stack/pilot/internal/httplog"
 	"github.com/beacon-stack/pilot/internal/safedialer"
 )
 
@@ -128,7 +129,7 @@ func NewClient(baseURL, apiKey string) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		apiKey:  apiKey,
-		http:    &http.Client{Timeout: 30 * time.Second, Transport: safedialer.LANTransport()},
+		http:    &http.Client{Timeout: 30 * time.Second, Transport: httplog.Transport("sonarrimport", safedialer.LANTransport())},
 	}
 }
 

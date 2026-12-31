@@ -6,10 +6,13 @@ import (
 	"strconv"
 	"sync"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
 	"github.com/beacon-stack/pilot/internal/core/blocklist"
 	"github.com/beacon-stack/pilot/internal/core/downloader"
 	"github.com/beacon-stack/pilot/internal/core/indexer"
 	"github.com/beacon-stack/pilot/internal/core/quality"
+	"github.com/beacon-stack/pilot/internal/core/searchlog"
 	"github.com/beacon-stack/pilot/internal/core/show"
 	"github.com/beacon-stack/pilot/internal/events"
 )
@@ -73,20 +76,23 @@ func (r *autoSearchRetrier) handle(ctx context.Context, e events.Event) {
 	}
 	seriesID := eventString(e.Data, "series_id")
 	episodeID := eventString(e.Data, "episode_id")
+	ctx = searchlog.Because(ctx, searchlog.Stall)
 	if seriesID == "" {
-		r.logger.Warn("auto-search retry: event has no series_id")
+		r.logger.WarnContext(ctx, "auto-search retry: event has no series_id")
 		return
 	}
 
 	// The stall watcher names the grab to replace; its torrent is still in
 	// the download client and has to go once there is another.
 	if grabID := eventString(e.Data, "replace_grab_id"); grabID != "" {
+		// The new release gets a grab_id of its own; this line has the old one.
+		ctx := beaconlog.With(ctx, "replaces_grab_id", grabID)
 		res, err := r.replace(ctx, grabID)
 		if err != nil {
-			r.logger.Warn("auto-search retry: replacing a stalled grab failed", "series_id", seriesID, "grab_id", grabID, "error", err)
+			r.logger.WarnContext(ctx, "auto-search retry: replacing a stalled grab failed", "series_id", seriesID, "error", err)
 			return
 		}
-		r.logger.Info("auto-search retry finished", "series_id", seriesID, "grab_id", grabID,
+		r.logger.DebugContext(ctx, "auto-search retry finished", "series_id", seriesID,
 			"result", res.Result, "release", res.ReleaseTitle, "reason", res.Reason)
 		return
 	}
@@ -96,7 +102,7 @@ func (r *autoSearchRetrier) handle(ctx context.Context, e events.Event) {
 	case episodeID != "":
 		season, episode, err := r.lookupEpisode(ctx, episodeID)
 		if err != nil {
-			r.logger.Warn("auto-search retry: episode lookup failed",
+			r.logger.WarnContext(ctx, "auto-search retry: episode lookup failed",
 				"series_id", seriesID, "episode_id", episodeID, "error", err)
 			return
 		}
@@ -106,7 +112,7 @@ func (r *autoSearchRetrier) handle(ctx context.Context, e events.Event) {
 		if !ok {
 			// Season-pack grab with no season recorded on the event
 			// (older stall-watcher events): nothing safe to search for.
-			r.logger.Info("auto-search retry: no episode or season to search", "series_id", seriesID)
+			r.logger.InfoContext(ctx, "auto-search retry: no episode or season to search", "series_id", seriesID)
 			return
 		}
 		p.Season = season
@@ -120,11 +126,11 @@ func (r *autoSearchRetrier) handle(ctx context.Context, e events.Event) {
 
 	res, err := r.search(ctx, p)
 	if err != nil {
-		r.logger.Warn("auto-search retry: search failed",
+		r.logger.WarnContext(ctx, "auto-search retry: search failed",
 			"series_id", seriesID, "season", p.Season, "episode", p.Episode, "error", err)
 		return
 	}
-	r.logger.Info("auto-search retry finished",
+	r.logger.DebugContext(ctx, "auto-search retry finished",
 		"series_id", seriesID, "season", p.Season, "episode", p.Episode,
 		"result", res.Result, "release", res.ReleaseTitle, "reason", res.Reason)
 }

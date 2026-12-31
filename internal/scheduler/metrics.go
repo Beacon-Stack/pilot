@@ -1,10 +1,6 @@
 package scheduler
 
 import (
-	"context"
-	"sync/atomic"
-	"time"
-
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -41,38 +37,4 @@ func (s *Scheduler) Instrument(reg prometheus.Registerer) {
 	}
 	reg.MustRegister(m.runs, m.running, m.took, m.lastRun, m.lastSuccess, interval)
 	s.metrics = m
-}
-
-type runKey struct{}
-
-// Fail marks the run ctx belongs to as failed, for the task metrics. A
-// job logs its own errors; this only says how the run is counted.
-// Outside a scheduler run it does nothing.
-func Fail(ctx context.Context) {
-	if failed, ok := ctx.Value(runKey{}).(*atomic.Bool); ok {
-		failed.Store(true)
-	}
-}
-
-// run performs a job once and counts it.
-func (s *Scheduler) run(ctx context.Context, j Job) {
-	m := s.metrics
-	if m == nil {
-		j.Fn(ctx)
-		return
-	}
-	failed := new(atomic.Bool)
-	m.running.WithLabelValues(j.Name).Inc()
-	start := time.Now()
-	j.Fn(context.WithValue(ctx, runKey{}, failed))
-	now := time.Now()
-	m.running.WithLabelValues(j.Name).Dec()
-	m.took.WithLabelValues(j.Name).Set(now.Sub(start).Seconds())
-	m.lastRun.WithLabelValues(j.Name).Set(float64(now.Unix()))
-	if failed.Load() {
-		m.runs.WithLabelValues(j.Name, "failed").Inc()
-		return
-	}
-	m.runs.WithLabelValues(j.Name, "ok").Inc()
-	m.lastSuccess.WithLabelValues(j.Name).Set(float64(now.Unix()))
 }

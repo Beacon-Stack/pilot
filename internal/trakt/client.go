@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/beacon-stack/pilot/internal/metadata/apimetrics"
@@ -130,13 +131,17 @@ func (c *Client) get(ctx context.Context, path string, dst any) (err error) {
 	req.Header.Set("trakt-api-version", apiVersion)
 	req.Header.Set("trakt-api-key", c.clientID)
 
-	c.logger.InfoContext(ctx, "trakt request",
-		slog.String("method", http.MethodGet),
-		slog.String("path", path),
-	)
-
 	started, status := time.Now(), 0
-	defer func() { c.metrics.Done(ctx, time.Since(started), status, err) }()
+	defer func() {
+		took := time.Since(started)
+		c.metrics.Done(ctx, took, status, err)
+		logPath, _, _ := strings.Cut(path, "?")
+		args := []any{"path", logPath, "status", status, "duration_ms", took.Milliseconds()}
+		if err != nil {
+			args = append(args, "error", err)
+		}
+		c.logger.DebugContext(ctx, "trakt request", args...)
+	}()
 
 	resp, err := c.http.Do(req)
 	if err != nil {

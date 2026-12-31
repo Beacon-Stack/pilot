@@ -60,11 +60,10 @@ func (i *Integration) SyncIndexers(ctx context.Context, indexerSvc *indexer.Serv
 					Settings: settings,
 				})
 				if err != nil {
-					i.logger.Warn("pulse: failed to update indexer",
-						"indexer", r.Name, "error", err)
+					i.failing.Failed(ctx, "indexer:"+r.Name, err, "pulse: failed to update indexer", "indexer", r.Name)
 				} else {
 					updated++
-					i.logger.Info("pulse: updated indexer from control plane",
+					i.logger.InfoContext(ctx, "pulse: updated indexer from control plane",
 						"indexer", r.Name)
 				}
 			} else {
@@ -81,12 +80,11 @@ func (i *Integration) SyncIndexers(ctx context.Context, indexerSvc *indexer.Serv
 			Settings: settings,
 		})
 		if err != nil {
-			i.logger.Warn("pulse: failed to sync indexer",
-				"indexer", r.Name, "error", err)
+			i.failing.Failed(ctx, "indexer:"+r.Name, err, "pulse: failed to sync indexer", "indexer", r.Name)
 			continue
 		}
 		created++
-		i.logger.Info("pulse: synced indexer from control plane",
+		i.logger.InfoContext(ctx, "pulse: synced indexer from control plane",
 			"indexer", r.Name, "kind", r.Kind)
 	}
 
@@ -108,12 +106,11 @@ func (i *Integration) SyncIndexers(ctx context.Context, indexerSvc *indexer.Serv
 			continue
 		}
 		if err := indexerSvc.Delete(ctx, l.ID); err != nil {
-			i.logger.Warn("pulse: failed to delete removed indexer",
-				"indexer", l.Name, "error", err)
+			i.failing.Failed(ctx, "indexer:"+l.Name, err, "pulse: failed to delete removed indexer", "indexer", l.Name)
 			continue
 		}
 		deleted++
-		i.logger.Info("pulse: removed indexer (no longer assigned by control plane)",
+		i.logger.InfoContext(ctx, "pulse: removed indexer (no longer assigned by control plane)",
 			"indexer", l.Name)
 	}
 
@@ -126,22 +123,14 @@ func (i *Integration) SyncIndexers(ctx context.Context, indexerSvc *indexer.Serv
 // settings sync on a periodic interval. It runs an immediate sync on start,
 // then repeats every interval.
 func (i *Integration) StartSyncLoop(ctx context.Context, indexerSvc *indexer.Service, dlSvc *downloader.Service, qualitySvc *quality.Service, mmSvc *mediamanagement.Service, interval time.Duration) {
-	runOnce := func(prefix string) {
-		if err := i.synced("indexers", i.SyncIndexers(ctx, indexerSvc)); err != nil {
-			i.logger.Warn("pulse: "+prefix+" indexer sync failed", "error", err)
-		}
-		if err := i.synced("download_clients", i.SyncDownloadClients(ctx, dlSvc)); err != nil {
-			i.logger.Warn("pulse: "+prefix+" download client sync failed", "error", err)
-		}
-		if err := i.synced("quality_profiles", i.SyncQualityProfiles(ctx, qualitySvc)); err != nil {
-			i.logger.Warn("pulse: "+prefix+" quality profile sync failed", "error", err)
-		}
-		if err := i.synced("shared_settings", i.SyncSharedSettings(ctx, mmSvc)); err != nil {
-			i.logger.Warn("pulse: "+prefix+" shared settings sync failed", "error", err)
-		}
+	runOnce := func() {
+		i.synced(ctx, "indexers", i.SyncIndexers(ctx, indexerSvc))
+		i.synced(ctx, "download_clients", i.SyncDownloadClients(ctx, dlSvc))
+		i.synced(ctx, "quality_profiles", i.SyncQualityProfiles(ctx, qualitySvc))
+		i.synced(ctx, "shared_settings", i.SyncSharedSettings(ctx, mmSvc))
 	}
 
-	runOnce("initial")
+	runOnce()
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -150,7 +139,7 @@ func (i *Integration) StartSyncLoop(ctx context.Context, indexerSvc *indexer.Ser
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			runOnce("periodic")
+			runOnce()
 		}
 	}
 }
@@ -186,7 +175,7 @@ func (i *Integration) SyncSharedSettings(ctx context.Context, mmSvc *mediamanage
 	if _, err := mmSvc.Update(ctx, local); err != nil {
 		return fmt.Errorf("updating local media management: %w", err)
 	}
-	i.logger.Info("pulse: shared settings synced from control plane",
+	i.logger.InfoContext(ctx, "pulse: shared settings synced from control plane",
 		"colon_replacement", remote.ColonReplacement,
 		"rename_files", remote.RenameFiles)
 	return nil
@@ -273,10 +262,11 @@ func (i *Integration) SyncDownloadClients(ctx context.Context, dlSvc *downloader
 					Settings: settings,
 				})
 				if err != nil {
-					i.logger.Warn("pulse: failed to update download client",
-						"client", r.Name, "error", err)
+					i.failing.Failed(ctx, "client:"+r.Name, err, "pulse: failed to update download client", "client", r.Name)
 				} else {
 					updated++
+					i.logger.InfoContext(ctx, "pulse: updated download client from control plane",
+						"client", r.Name)
 				}
 			} else {
 				skipped++
@@ -292,12 +282,11 @@ func (i *Integration) SyncDownloadClients(ctx context.Context, dlSvc *downloader
 			Settings: settings,
 		})
 		if err != nil {
-			i.logger.Warn("pulse: failed to sync download client",
-				"client", r.Name, "error", err)
+			i.failing.Failed(ctx, "client:"+r.Name, err, "pulse: failed to sync download client", "client", r.Name)
 			continue
 		}
 		created++
-		i.logger.Info("pulse: synced download client from control plane",
+		i.logger.InfoContext(ctx, "pulse: synced download client from control plane",
 			"client", r.Name, "kind", r.Kind)
 	}
 
@@ -317,10 +306,11 @@ func (i *Integration) SyncDownloadClients(ctx context.Context, dlSvc *downloader
 			continue
 		}
 		if err := dlSvc.Delete(ctx, l.ID); err != nil {
+			i.failing.Failed(ctx, "client:"+l.Name, err, "pulse: failed to delete removed download client", "client", l.Name)
 			continue
 		}
 		deleted++
-		i.logger.Info("pulse: removed download client (no longer in control plane)",
+		i.logger.InfoContext(ctx, "pulse: removed download client (no longer in control plane)",
 			"client", l.Name)
 	}
 
@@ -414,16 +404,14 @@ func (i *Integration) SyncQualityProfiles(ctx context.Context, qualitySvc *quali
 
 		req, err := remoteToCreateRequest(r)
 		if err != nil {
-			i.logger.Warn("pulse: failed to parse remote profile",
-				"id", r.ID, "name", r.Name, "error", err)
+			i.failing.Failed(ctx, "profile:"+r.ID, err, "pulse: failed to parse remote profile", "id", r.ID, "name", r.Name)
 			continue
 		}
 
 		if existing, ok := managedByID[r.ID]; ok {
 			if profileNeedsUpdate(existing, req) {
 				if _, err := qualitySvc.Update(ctx, r.ID, req); err != nil {
-					i.logger.Warn("pulse: failed to update managed quality profile",
-						"id", r.ID, "name", r.Name, "error", err)
+					i.failing.Failed(ctx, "profile:"+r.ID, err, "pulse: failed to update managed quality profile", "id", r.ID, "name", r.Name)
 					continue
 				}
 				updated++
@@ -435,8 +423,7 @@ func (i *Integration) SyncQualityProfiles(ctx context.Context, qualitySvc *quali
 			shadowed++
 		} else {
 			if _, err := qualitySvc.CreateManaged(ctx, r.ID, req); err != nil {
-				i.logger.Warn("pulse: failed to create managed quality profile",
-					"id", r.ID, "name", r.Name, "error", err)
+				i.failing.Failed(ctx, "profile:"+r.ID, err, "pulse: failed to create managed quality profile", "id", r.ID, "name", r.Name)
 				continue
 			}
 			created++
@@ -449,12 +436,11 @@ func (i *Integration) SyncQualityProfiles(ctx context.Context, qualitySvc *quali
 		}
 		if err := qualitySvc.Delete(ctx, l.ID); err != nil {
 			if errors.Is(err, quality.ErrInUse) {
-				i.logger.Info("pulse: managed quality profile in use, skipping delete",
+				i.failing.Failed(ctx, "profile:"+l.ID, err, "pulse: managed quality profile in use, skipping delete",
 					"id", l.ID, "name", l.Name)
 				continue
 			}
-			i.logger.Warn("pulse: failed to delete managed quality profile",
-				"id", l.ID, "name", l.Name, "error", err)
+			i.failing.Failed(ctx, "profile:"+l.ID, err, "pulse: failed to delete managed quality profile", "id", l.ID, "name", l.Name)
 			continue
 		}
 		deleted++

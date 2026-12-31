@@ -141,6 +141,7 @@ func RegisterDownloadClientRoutes(api huma.API, svc *downloader.Service) {
 		if err != nil {
 			return nil, huma.NewError(http.StatusBadRequest, "failed to create download client", err)
 		}
+		logChange(ctx, "download client created", "download_client_id", cfg.ID, "download_client", cfg.Name, "kind", cfg.Kind, "enabled", cfg.Enabled)
 		return &downloadClientOutput{Body: downloadClientToBody(cfg)}, nil
 	})
 
@@ -177,6 +178,7 @@ func RegisterDownloadClientRoutes(api huma.API, svc *downloader.Service) {
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to update download client", err)
 		}
+		logChange(ctx, "download client changed", "download_client_id", cfg.ID, "download_client", cfg.Name, "kind", cfg.Kind, "enabled", cfg.Enabled)
 		return &downloadClientOutput{Body: downloadClientToBody(cfg)}, nil
 	})
 
@@ -189,12 +191,14 @@ func RegisterDownloadClientRoutes(api huma.API, svc *downloader.Service) {
 		Tags:          []string{"Download Clients"},
 		DefaultStatus: http.StatusNoContent,
 	}, func(ctx context.Context, input *downloadClientDeleteInput) (*downloadClientDeleteOutput, error) {
+		old, _ := svc.Get(ctx, input.ID) // for its name in the log
 		if err := svc.Delete(ctx, input.ID); err != nil {
 			if errors.Is(err, downloader.ErrNotFound) {
 				return nil, huma.Error404NotFound("download client not found")
 			}
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to delete download client", err)
 		}
+		logChange(ctx, "download client deleted", "download_client_id", input.ID, "download_client", old.Name)
 		return &downloadClientDeleteOutput{}, nil
 	})
 
@@ -206,16 +210,20 @@ func RegisterDownloadClientRoutes(api huma.API, svc *downloader.Service) {
 		Summary:     "Test download client connectivity",
 		Tags:        []string{"Download Clients"},
 	}, func(ctx context.Context, input *downloadClientTestInput) (*downloadClientTestOutput, error) {
+		cfg, _ := svc.Get(ctx, input.ID) // for its name in the log
+		about := []any{"download_client_id", input.ID, "download_client", cfg.Name}
 		err := svc.Test(ctx, input.ID)
 		if err != nil {
 			if errors.Is(err, downloader.ErrNotFound) {
 				return nil, huma.Error404NotFound("download client not found")
 			}
+			logTest(ctx, "download client", err, about...)
 			out := &downloadClientTestOutput{}
 			out.Body.OK = false
 			out.Body.Message = err.Error()
 			return out, nil
 		}
+		logTest(ctx, "download client", nil, about...)
 		out := &downloadClientTestOutput{}
 		out.Body.OK = true
 		return out, nil

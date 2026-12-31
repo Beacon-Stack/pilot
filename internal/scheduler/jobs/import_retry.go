@@ -22,28 +22,18 @@ func ImportRetry(svc *importer.Service, logger *slog.Logger) scheduler.Job {
 		Name:     "import_retry",
 		Interval: importRetryInterval,
 		Fn: func(ctx context.Context) {
-			start := time.Now()
 			res, err := svc.RetryFailedImports(ctx, time.Now().UTC())
 			if err != nil {
 				scheduler.Fail(ctx)
-				logger.Warn("task failed",
-					"task", "import_retry",
-					"error", err,
-					"duration_ms", time.Since(start).Milliseconds(),
-				)
+				logger.ErrorContext(ctx, "task failed", "error", err)
 				return
 			}
-			if res == (importer.RetryResult{}) {
-				return // nothing pending; keep the log quiet
-			}
-			logger.Info("task finished",
-				"task", "import_retry",
+			scheduler.Report(ctx, res.Attempted+res.GaveUp > 0,
 				"attempted", res.Attempted,
 				"imported", res.Imported,
 				"held_unwritable", res.Held,
 				"not_due", res.NotDue,
 				"gave_up", res.GaveUp,
-				"duration_ms", time.Since(start).Milliseconds(),
 			)
 		},
 	}

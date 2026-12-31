@@ -15,8 +15,10 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/downloader"
 	"github.com/beacon-stack/pilot/internal/core/indexer"
 	"github.com/beacon-stack/pilot/internal/core/quality"
+	"github.com/beacon-stack/pilot/internal/core/searchlog"
 	"github.com/beacon-stack/pilot/internal/core/show"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/grablog"
 	"github.com/beacon-stack/pilot/internal/parser"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 )
@@ -270,12 +272,16 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, showSvc *s
 		if err != nil {
 			return nil, err
 		}
+		ctx, tally := rs.start(ctx)
 		searchCtx, cancel := context.WithTimeout(ctx, interactiveSearchTimeout)
 		defer cancel()
 		// Indexer errors are in the outcomes; the combined error is redundant.
 		snap, _ := indexerSvc.SearchInteractive(searchCtx, rs.groups, nil)
+		raw := snap
 		snap = rs.verifySeeds(ctx, snap, indexerSvc, downloaderSvc)
-		return &releaseListOutput{Body: rs.list(ctx, snap)}, nil
+		body := rs.list(ctx, snap)
+		rs.log(ctx, tally, raw, body, "shown")
+		return &releaseListOutput{Body: body}, nil
 	})
 
 	// GET /api/v1/series/{id}/releases/stream?season=1&episode=5
@@ -398,7 +404,7 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, showSvc *s
 func endGrabbedHolds(ctx context.Context, showSvc *show.Service, seriesID string, body grabReleaseBody) {
 	end := func(id string) {
 		if _, err := showSvc.EndHold(ctx, id); err != nil && !errors.Is(err, show.ErrNotFound) {
-			slog.Warn("grab: could not end the episode's hold", "episode_id", id, "error", err)
+			slog.WarnContext(ctx, "grab: could not end the episode's hold", "episode_id", id, "error", err)
 		}
 	}
 	if body.EpisodeID != "" {
@@ -413,7 +419,7 @@ func endGrabbedHolds(ctx context.Context, showSvc *show.Service, seriesID string
 	if info.IsSeasonPack || len(info.Episodes) == 0 {
 		if season > 0 {
 			if err := showSvc.EndSeasonHolds(ctx, seriesID, season); err != nil {
-				slog.Warn("grab: could not end the season's holds", "season", season, "error", err)
+				slog.WarnContext(ctx, "grab: could not end the season's holds", "season", season, "error", err)
 			}
 		}
 		return
@@ -448,6 +454,9 @@ func grabRelease(ctx context.Context, d grabDeps, seriesID string, body grabRele
 		return db.GrabHistory{}, huma.NewError(http.StatusInternalServerError, "failed to get series", err)
 	}
 
+	season := int64(body.SeasonNumber)
+	ctx = grablog.For(ctx, seriesID, episodeRef(body.EpisodeID), &season)
+
 	release := plugin.Release{
 		GUID:         body.GUID,
 		Title:        body.Title,
@@ -473,8 +482,8 @@ func grabRelease(ctx context.Context, d grabDeps, seriesID string, body grabRele
 	// on the next search.
 	if body.Override && blocklistSvc != nil {
 		if err := blocklistSvc.RemoveByGUID(ctx, body.GUID); err != nil {
-			// Not fatal — just log. The grab may proceed.
-			_ = err
+			// Not fatal: the grab may proceed.
+			slog.WarnContext(ctx, "grab: could not take the release off the blocklist", "release", body.Title, "error", err)
 		}
 	}
 
@@ -494,6 +503,9 @@ func grabRelease(ctx context.Context, d grabDeps, seriesID string, body grabRele
 	if err != nil {
 		return db.GrabHistory{}, huma.NewError(http.StatusInternalServerError, "failed to record grab", err)
 	}
+	ctx = grablog.With(ctx, row)
+	logChange(ctx, "release grabbed by hand", "series", series.Title, "release", release.Title,
+		"quality", release.Quality.Name, "override", body.Override)
 
 	// Submit to a download client and update the grab record with client IDs.
 	if downloaderSvc != nil {
@@ -589,7 +601,7 @@ func registerResearchEndpoint(
 		}
 
 		// 2. Find another release and swap to it.
-		body, err := replaceGrab(ctx, deps, grab, "manual_research")
+		body, err := replaceGrab(searchlog.Because(ctx, searchlog.Manual), deps, grab, "manual_research")
 		if errors.Is(err, show.ErrNotFound) {
 			return nil, huma.Error404NotFound("the episode this download was for is gone")
 		}

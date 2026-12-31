@@ -6,21 +6,29 @@ package pulse
 import (
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
+	"time"
 
 	"github.com/beacon-stack/pulse/pkg/sdk"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/beacon-stack/pilot/internal/config"
+	"github.com/beacon-stack/pilot/internal/failing"
+	"github.com/beacon-stack/pilot/internal/httplog"
 	"github.com/beacon-stack/pilot/internal/version"
 )
+
+// requestTimeout bounds one call to Pulse.
+const requestTimeout = 10 * time.Second
 
 // Integration wraps the Pulse SDK client and provides
 // Prism-specific convenience methods.
 type Integration struct {
-	Client *sdk.Client
-	logger *slog.Logger
-	syncs  *prometheus.CounterVec // nil until Instrument
+	Client  *sdk.Client
+	logger  *slog.Logger
+	failing *failing.Tracker
+	syncs   *prometheus.CounterVec // nil until Instrument
 }
 
 // New creates and registers with Pulse. Returns nil (not an error)
@@ -80,7 +88,8 @@ func New(cfg config.PulseConfig, serverHost string, serverPort int, serviceAPIKe
 			"supports_priorities",
 			"content:tv",
 		},
-		Logger: logger,
+		Logger:     logger,
+		HTTPClient: &http.Client{Timeout: requestTimeout, Transport: httplog.Transport("pulse", http.DefaultTransport)},
 	})
 	if err != nil {
 		return nil, err
@@ -89,7 +98,7 @@ func New(cfg config.PulseConfig, serverHost string, serverPort int, serviceAPIKe
 		return nil, nil
 	}
 
-	return &Integration{Client: client, logger: logger}, nil
+	return &Integration{Client: client, logger: logger, failing: failing.New(logger)}, nil
 }
 
 // Close stops heartbeats. Does not deregister — the service stays registered

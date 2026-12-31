@@ -85,7 +85,7 @@ func scanFileAt(t *testing.T, rel string, content []byte, wantFiles int, preexis
 	showSvc := show.NewService(q, nil, nil, nil, logger)
 	lib := library.Library{ID: "lib", RootPath: root}
 
-	if err := scanLibraryFiles(context.Background(), lib, showSvc, q, map[string]bool{}, logger); err != nil {
+	if _, err := scanLibraryFiles(context.Background(), lib, showSvc, q, map[string]bool{}, logger); err != nil {
 		t.Fatal(err)
 	}
 	files, _ := q.ListEpisodeFilesByEpisodeID(context.Background(), "e1")

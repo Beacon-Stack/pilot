@@ -119,7 +119,7 @@ func (s *Service) saveHealth() {
 		Value:     string(b),
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 	}); err != nil && s.logger != nil {
-		s.logger.Warn("could not save indexer health", "error", err)
+		s.logger.WarnContext(ctx, "could not save indexer health", "error", err)
 	}
 }
 

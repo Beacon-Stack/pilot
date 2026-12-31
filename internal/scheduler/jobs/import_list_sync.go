@@ -2,7 +2,6 @@ package jobs
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
 	"github.com/beacon-stack/pilot/internal/core/importlist"
@@ -10,7 +9,7 @@ import (
 )
 
 // ImportListSync returns a Job that syncs all enabled import lists every 6 hours.
-func ImportListSync(svc *importlist.Service, logger *slog.Logger) scheduler.Job {
+func ImportListSync(svc *importlist.Service) scheduler.Job {
 	return scheduler.Job{
 		Name:     "import_list_sync",
 		Interval: 6 * time.Hour,
@@ -19,11 +18,11 @@ func ImportListSync(svc *importlist.Service, logger *slog.Logger) scheduler.Job 
 			if len(result.Errors) > 0 {
 				scheduler.Fail(ctx)
 			}
-			logger.Info("import list sync completed",
-				slog.Int("lists_processed", result.ListsProcessed),
-				slog.Int("series_added", result.SeriesAdded),
-				slog.Int("series_skipped", result.SeriesSkipped),
-				slog.Int("errors", len(result.Errors)),
+			scheduler.Report(ctx, result.ListsProcessed > 0,
+				"lists_processed", result.ListsProcessed,
+				"series_added", result.SeriesAdded,
+				"series_skipped", result.SeriesSkipped,
+				"errors", len(result.Errors),
 			)
 		},
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/beacon-stack/pilot/internal/httplog"
 	"github.com/beacon-stack/pilot/internal/metadata/tmdbtv"
 	"github.com/beacon-stack/pilot/internal/registry"
 	"github.com/beacon-stack/pilot/internal/safedialer"
@@ -30,7 +31,7 @@ func init() {
 			cfg: cfg,
 			client: &http.Client{
 				Timeout:   30 * time.Second,
-				Transport: safedialer.Transport(),
+				Transport: httplog.Transport("importlist", safedialer.Transport()),
 			},
 		}, nil
 	})

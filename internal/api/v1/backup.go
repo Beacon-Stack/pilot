@@ -22,7 +22,7 @@ func BackupHandler(db *sql.DB, dbPath string, logger *slog.Logger) http.HandlerF
 		tmp, err := os.CreateTemp(dir, "pilot-backup-*.db")
 		if err != nil {
 			http.Error(w, `{"status":500,"title":"Failed to create temp file"}`, http.StatusInternalServerError)
-			logger.Warn("backup: create temp file", "error", err)
+			logger.WarnContext(r.Context(), "backup: create temp file", "error", err)
 			return
 		}
 		tmpPath := tmp.Name()
@@ -34,14 +34,14 @@ func BackupHandler(db *sql.DB, dbPath string, logger *slog.Logger) http.HandlerF
 		// its name still works.
 		if _, err := db.ExecContext(r.Context(), "VACUUM INTO ?", tmpPath); err != nil {
 			http.Error(w, `{"status":500,"title":"VACUUM INTO failed"}`, http.StatusInternalServerError)
-			logger.Warn("backup: VACUUM INTO", "error", err)
+			logger.WarnContext(r.Context(), "backup: VACUUM INTO", "error", err)
 			return
 		}
 
 		f, err := os.Open(tmpPath)
 		if err != nil {
 			http.Error(w, `{"status":500,"title":"Failed to open backup"}`, http.StatusInternalServerError)
-			logger.Warn("backup: open temp", "error", err)
+			logger.WarnContext(r.Context(), "backup: open temp", "error", err)
 			return
 		}
 		defer f.Close()
@@ -56,7 +56,7 @@ func BackupHandler(db *sql.DB, dbPath string, logger *slog.Logger) http.HandlerF
 		}
 
 		if _, err := io.Copy(w, f); err != nil {
-			logger.Warn("backup: streaming response", "error", err)
+			logger.WarnContext(r.Context(), "backup: streaming response", "error", err)
 		}
 	}
 }
@@ -75,7 +75,7 @@ func RestoreHandler(dbPath string, logger *slog.Logger) http.HandlerFunc {
 		f, err := os.Create(stagingPath)
 		if err != nil {
 			http.Error(w, `{"status":500,"title":"Failed to create staging file"}`, http.StatusInternalServerError)
-			logger.Warn("restore: create staging", "error", err)
+			logger.WarnContext(r.Context(), "restore: create staging", "error", err)
 			return
 		}
 
@@ -83,7 +83,7 @@ func RestoreHandler(dbPath string, logger *slog.Logger) http.HandlerFunc {
 			_ = f.Close()
 			_ = os.Remove(stagingPath)
 			http.Error(w, `{"status":400,"title":"Upload failed"}`, http.StatusBadRequest)
-			logger.Warn("restore: copy body", "error", err)
+			logger.WarnContext(r.Context(), "restore: copy body", "error", err)
 			return
 		}
 		_ = f.Close()
@@ -95,6 +95,7 @@ func RestoreHandler(dbPath string, logger *slog.Logger) http.HandlerFunc {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
+		logChange(r.Context(), "uploaded restore staged; it is put in place at the next start")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"message":"Restore file saved. Restart Pilot to complete the restore."}`))
 	}

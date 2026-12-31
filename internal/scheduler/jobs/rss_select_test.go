@@ -356,7 +356,7 @@ func TestMergePending(t *testing.T) {
 		{ID: "p2", ReleaseJson: mustJSON(t, inFeed), EligibleAt: at.Format(time.RFC3339)},
 		{ID: "p3", ReleaseJson: "not json", EligibleAt: at.Format(time.RFC3339)},
 	}
-	merged, eligible := mergePending([]indexer.SearchResult{inFeed}, rows, slog.New(slog.DiscardHandler))
+	merged, eligible := mergePending(context.Background(), []indexer.SearchResult{inFeed}, rows, slog.New(slog.DiscardHandler))
 	if len(merged) != 2 {
 		t.Fatalf("merged %d releases, want 2 (no duplicate of the feed release)", len(merged))
 	}

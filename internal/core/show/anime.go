@@ -70,7 +70,7 @@ func (s *Service) BackfillAnimeIfNeeded(ctx context.Context, seriesID string, tm
 	// path) verbatim and only flip series_type.
 	row, err := s.q.GetSeries(ctx, seriesID)
 	if err != nil {
-		s.logger.Warn("anime backfill: failed to load series for upgrade",
+		s.logger.WarnContext(ctx, "anime backfill: failed to load series for upgrade",
 			"series_id", seriesID, "tmdb_id", tmdbID, "error", err)
 		return false
 	}
@@ -84,14 +84,14 @@ func (s *Service) BackfillAnimeIfNeeded(ctx context.Context, seriesID string, tm
 		Path:             row.Path,
 		UpdatedAt:        time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
-		s.logger.Warn("anime backfill: failed to upgrade series_type",
+		s.logger.WarnContext(ctx, "anime backfill: failed to upgrade series_type",
 			"series_id", seriesID, "tmdb_id", tmdbID, "error", err)
 		return false
 	}
-	s.logger.Info("series upgraded to anime via anime-list",
+	s.logger.InfoContext(ctx, "series upgraded to anime via anime-list",
 		"series_id", seriesID, "tmdb_id", tmdbID)
 	if err := s.populateAbsoluteNumbers(ctx, seriesID); err != nil {
-		s.logger.Warn("anime backfill: absolute_number population failed",
+		s.logger.WarnContext(ctx, "anime backfill: absolute_number population failed",
 			"series_id", seriesID, "error", err)
 	}
 	return true
@@ -120,7 +120,7 @@ func (s *Service) BackfillAnimeForAllSeries(ctx context.Context) {
 		}
 		rows, err := s.q.ListSeries(ctx, db.ListSeriesParams{Limit: pageSize, Offset: offset})
 		if err != nil {
-			s.logger.Warn("anime backfill sweep: list series failed", "offset", offset, "error", err)
+			s.logger.WarnContext(ctx, "anime backfill sweep: list series failed", "offset", offset, "error", err)
 			return
 		}
 		if len(rows) == 0 {
@@ -140,7 +140,7 @@ func (s *Service) BackfillAnimeForAllSeries(ctx context.Context) {
 		}
 	}
 	if upgraded > 0 {
-		s.logger.Info("anime backfill sweep complete",
+		s.logger.InfoContext(ctx, "anime backfill sweep complete",
 			"scanned", scanned, "upgraded", upgraded)
 	}
 }
@@ -208,7 +208,7 @@ func (s *Service) populateAbsoluteNumbers(ctx context.Context, seriesID string) 
 		updated++
 	}
 	if updated > 0 {
-		s.logger.Info("absolute_number backfill complete",
+		s.logger.InfoContext(ctx, "absolute_number backfill complete",
 			"series_id", seriesID, "updated", updated, "total", len(episodes))
 	}
 	return nil

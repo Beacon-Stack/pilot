@@ -77,6 +77,7 @@ func RegisterRemotePathMappingRoutes(api huma.API, svc *remotepath.Service) {
 		if err != nil {
 			return nil, remotePathMappingError("create", err)
 		}
+		logChange(ctx, "remote path mapping created", "mapping_id", m.ID, "remote_path", m.RemotePath, "local_path", m.LocalPath)
 		return &struct{ Body remotePathMappingBody }{Body: remotePathMappingToBody(m)}, nil
 	})
 
@@ -94,6 +95,7 @@ func RegisterRemotePathMappingRoutes(api huma.API, svc *remotepath.Service) {
 		if err != nil {
 			return nil, remotePathMappingError("update", err)
 		}
+		logChange(ctx, "remote path mapping changed", "mapping_id", m.ID, "remote_path", m.RemotePath, "local_path", m.LocalPath)
 		return &struct{ Body remotePathMappingBody }{Body: remotePathMappingToBody(m)}, nil
 	})
 
@@ -110,6 +112,7 @@ func RegisterRemotePathMappingRoutes(api huma.API, svc *remotepath.Service) {
 		if err := svc.Delete(ctx, input.ID); err != nil {
 			return nil, remotePathMappingError("delete", err)
 		}
+		logChange(ctx, "remote path mapping deleted", "mapping_id", input.ID)
 		return nil, nil
 	})
 }

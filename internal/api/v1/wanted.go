@@ -9,11 +9,14 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
 	"github.com/beacon-stack/pilot/internal/core/blocklist"
 	"github.com/beacon-stack/pilot/internal/core/dbutil"
 	"github.com/beacon-stack/pilot/internal/core/downloader"
 	"github.com/beacon-stack/pilot/internal/core/indexer"
 	"github.com/beacon-stack/pilot/internal/core/quality"
+	"github.com/beacon-stack/pilot/internal/core/searchlog"
 	"github.com/beacon-stack/pilot/internal/core/show"
 	"github.com/beacon-stack/pilot/internal/core/wanted"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
@@ -212,7 +215,7 @@ func RegisterWantedSearchRoutes(
 			if err != nil {
 				return nil, huma.NewError(http.StatusInternalServerError, "failed to list episodes to search", err)
 			}
-			if !runner.start(kind, ts) {
+			if !runner.start(ctx, kind, ts) {
 				return nil, huma.Error409Conflict("a search of " + kind + " episodes is already running")
 			}
 			out := &wantedSearchOutput{}
@@ -294,7 +297,7 @@ func newWantedSearchRunner(search func(context.Context, autoSearchParams) (*auto
 
 // start launches a background search over targets. It returns false if a
 // search of the same kind is still running.
-func (r *wantedSearchRunner) start(kind string, targets []autoSearchParams) bool {
+func (r *wantedSearchRunner) start(ctx context.Context, kind string, targets []autoSearchParams) bool {
 	r.mu.Lock()
 	if r.running[kind] {
 		r.mu.Unlock()
@@ -312,21 +315,21 @@ func (r *wantedSearchRunner) start(kind string, targets []autoSearchParams) bool
 				r.done(kind)
 			}
 		}()
-		ctx := context.Background()
+		ctx := searchlog.Because(beaconlog.Detach(ctx), searchlog.Wanted)
 		grabbed, failed := 0, 0
-		r.logger.Info("wanted search started", "kind", kind, "episodes", len(targets))
+		r.logger.InfoContext(ctx, "wanted search started", "kind", kind, "episodes", len(targets))
 		for _, t := range targets {
 			res, err := r.search(ctx, t)
 			switch {
 			case err != nil:
 				failed++
-				r.logger.Warn("wanted search: episode search failed",
+				r.logger.WarnContext(ctx, "wanted search: episode search failed",
 					"kind", kind, "series_id", t.SeriesID, "season", t.Season, "episode", t.Episode, "error", err)
 			case res != nil && res.Result == "grabbed":
 				grabbed++
 			}
 		}
-		r.logger.Info("wanted search finished", "kind", kind, "episodes", len(targets), "grabbed", grabbed, "failed", failed)
+		r.logger.InfoContext(ctx, "wanted search finished", "kind", kind, "episodes", len(targets), "grabbed", grabbed, "failed", failed)
 	}()
 	return true
 }

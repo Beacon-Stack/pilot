@@ -11,6 +11,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/indexer"
 	"github.com/beacon-stack/pilot/internal/core/quality"
 	"github.com/beacon-stack/pilot/internal/core/removal"
+	"github.com/beacon-stack/pilot/internal/core/searchlog"
 	"github.com/beacon-stack/pilot/internal/core/show"
 	"github.com/beacon-stack/pilot/internal/parser"
 )
@@ -39,6 +40,7 @@ type regrabBody struct {
 // grabbed again for one episode: it would download the season's other
 // episodes again and replace the files they have.
 func regrab(ctx context.Context, d regrabDeps, id string) (*regrabBody, error) {
+	ctx = searchlog.Because(ctx, searchlog.Manual)
 	f, err := d.removed(ctx, id)
 	if err != nil {
 		return nil, removalError(err, "read the removed file")

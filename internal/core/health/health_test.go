@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
 	"github.com/beacon-stack/pilot/internal/config"
 	"github.com/beacon-stack/pilot/internal/core/downloader"
 	"github.com/beacon-stack/pilot/internal/core/indexer"
@@ -163,4 +165,43 @@ func TestConnectivity_NoneEnabled(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
+}
+
+// A problem is logged when it starts and when it ends, not at every check.
+func TestLog_OnlyChanges(t *testing.T) {
+	sqlDB, q := newDB(t)
+	root := filepath.Join(t.TempDir(), "tv")
+	addLibrary(t, sqlDB, "lib", "TV", root, 0) // the folder does not exist yet
+	c, i := healthyServices()
+	i.fail = map[string]error{"i1": errors.New("timed out")}
+	s := NewService(q, c, i)
+	logger, logs := beaconlog.New(beaconlog.Config{Service: "pilot"})
+	s.SetLogger(logger)
+
+	check := func() {
+		s.CheckConnectivity(context.Background())
+		s.Report(context.Background())
+	}
+	expect := func(when string, want ...string) {
+		t.Helper()
+		var got []string
+		for _, l := range logs.Buffer.Entries() {
+			got = append(got, l.Level+" "+l.Message)
+		}
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("%s logged:\n%s\nwant:\n%s", when, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+	bad := []string{"WARN health: indexer does not answer", "ERROR health: library folder is missing or unreadable"}
+	check()
+	check()
+	expect("two failing checks", bad...)
+
+	i.fail = nil
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	check()
+	expect("recovery", append(bad, "INFO health: indexer answers again", "INFO health: library folder is there again")...)
 }

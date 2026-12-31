@@ -224,7 +224,7 @@ func (s *Service) Delete(ctx context.Context, ids []string, deleteFiles bool) (i
 
 	for _, f := range files {
 		if _, err := s.recycle.Delete(ctx, f.path, f.root); err != nil {
-			s.logger.Warn("bulk delete: could not remove file", "path", f.path, "error", err)
+			s.logger.WarnContext(ctx, "bulk delete: could not remove file", "path", f.path, "error", err)
 		}
 	}
 	if s.bus != nil {

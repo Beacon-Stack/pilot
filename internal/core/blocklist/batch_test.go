@@ -41,7 +41,7 @@ func TestBlocklistedGUIDs_RealDB(t *testing.T) {
 	}
 	conn.Close()
 
-	svc := NewService(db.New(d.SQL))
+	svc := NewService(db.New(d.SQL), nil)
 	guids := []string{"blocked-0", "clean-1", "blocked-600", "clean-2", "blocked-1202"}
 	for i := 0; i < 1100; i++ {
 		guids = append(guids, fmt.Sprint("clean-x", i))

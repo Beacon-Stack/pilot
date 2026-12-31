@@ -9,6 +9,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/blocklist"
 	"github.com/beacon-stack/pilot/internal/core/downloader"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/grablog"
 	"github.com/beacon-stack/pilot/internal/scheduler"
 	"github.com/beacon-stack/pilot/pkg/plugin"
 )
@@ -39,23 +40,13 @@ func DownloadCleanup(q db.Querier, dlSvc *downloader.Service, blocklistSvc *bloc
 		Name:     "download_cleanup",
 		Interval: 15 * time.Minute,
 		Fn: func(ctx context.Context) {
-			logger.Info("task started", "task", "download_cleanup")
-			start := time.Now()
 			removed, err := runDownloadCleanup(ctx, q, dlSvc, blocklistSvc, logger)
 			if err != nil {
 				scheduler.Fail(ctx)
-				logger.Warn("task failed",
-					"task", "download_cleanup",
-					"error", err,
-					"duration_ms", time.Since(start).Milliseconds(),
-				)
+				logger.ErrorContext(ctx, "task failed", "error", err)
 				return
 			}
-			logger.Info("task finished",
-				"task", "download_cleanup",
-				"removed", removed,
-				"duration_ms", time.Since(start).Milliseconds(),
-			)
+			scheduler.Report(ctx, removed > 0, "removed", removed)
 		},
 	}
 }
@@ -72,6 +63,7 @@ func runDownloadCleanup(ctx context.Context, q db.Querier, dlSvc *downloader.Ser
 			continue
 		}
 
+		ctx := grablog.With(ctx, g)
 		switch g.ImportStatus {
 		case "imported":
 			if !seedTargetMet(ctx, dlSvc, g) {
@@ -81,10 +73,10 @@ func runDownloadCleanup(ctx context.Context, q db.Querier, dlSvc *downloader.Ser
 				continue
 			}
 			if err := q.ClearGrabClientItem(ctx, g.ID); err != nil {
-				logger.Warn("download_cleanup: failed to detach grab", "grab_id", g.ID, "error", err)
+				logger.WarnContext(ctx, "download_cleanup: failed to detach grab", "release", g.ReleaseTitle, "error", err)
 				continue
 			}
-			logger.Info("download_cleanup: removed seeded torrent after import",
+			logger.InfoContext(ctx, "download_cleanup: removed seeded torrent after import",
 				"release", g.ReleaseTitle)
 			removed++
 
@@ -105,10 +97,10 @@ func runDownloadCleanup(ctx context.Context, q db.Querier, dlSvc *downloader.Ser
 				continue
 			}
 			if err := q.MarkGrabRemoved(ctx, g.ID); err != nil {
-				logger.Warn("download_cleanup: failed to mark grab removed", "grab_id", g.ID, "error", err)
+				logger.WarnContext(ctx, "download_cleanup: failed to mark grab removed", "release", g.ReleaseTitle, "error", err)
 				continue
 			}
-			logger.Info("download_cleanup: deleted blocklisted garbage payload",
+			logger.InfoContext(ctx, "download_cleanup: deleted blocklisted garbage payload",
 				"release", g.ReleaseTitle)
 			removed++
 		}
@@ -144,11 +136,11 @@ func seedTargetMet(ctx context.Context, dlSvc *downloader.Service, g db.GrabHist
 func removeFromClient(ctx context.Context, dlSvc *downloader.Service, g db.GrabHistory, logger *slog.Logger) bool {
 	client, err := dlSvc.ClientFor(ctx, *g.DownloadClientID)
 	if err != nil {
-		logger.Warn("download_cleanup: client unavailable", "grab_id", g.ID, "error", err)
+		logger.WarnContext(ctx, "download_cleanup: client unavailable", "release", g.ReleaseTitle, "client_id", *g.DownloadClientID, "error", err)
 		return false
 	}
 	if err := client.Remove(ctx, *g.ClientItemID, true); err != nil && !errors.Is(err, plugin.ErrItemNotFound) {
-		logger.Warn("download_cleanup: remove failed", "grab_id", g.ID, "release", g.ReleaseTitle, "error", err)
+		logger.WarnContext(ctx, "download_cleanup: remove failed", "release", g.ReleaseTitle, "error", err)
 		return false
 	}
 	return true

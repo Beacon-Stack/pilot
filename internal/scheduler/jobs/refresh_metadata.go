@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
 	"github.com/beacon-stack/pilot/internal/core/show"
 	"github.com/beacon-stack/pilot/internal/scheduler"
 )
@@ -18,23 +20,10 @@ func RefreshMetadata(showSvc *show.Service, logger *slog.Logger) scheduler.Job {
 		Name:     "refresh_metadata",
 		Interval: 12 * time.Hour,
 		Fn: func(ctx context.Context) {
-			logger.Info("task started", "task", "refresh_metadata")
-			start := time.Now()
-
 			if err := runRefreshMetadata(ctx, showSvc, logger); err != nil {
 				scheduler.Fail(ctx)
-				logger.Warn("task failed",
-					"task", "refresh_metadata",
-					"error", err,
-					"duration_ms", time.Since(start).Milliseconds(),
-				)
-				return
+				logger.ErrorContext(ctx, "task failed", "error", err)
 			}
-
-			logger.Info("task finished",
-				"task", "refresh_metadata",
-				"duration_ms", time.Since(start).Milliseconds(),
-			)
 		},
 	}
 }
@@ -42,7 +31,7 @@ func RefreshMetadata(showSvc *show.Service, logger *slog.Logger) scheduler.Job {
 func runRefreshMetadata(ctx context.Context, showSvc *show.Service, logger *slog.Logger) error {
 	// IMDb/TVDB ids for any series that doesn't have them yet.
 	if _, err := showSvc.BackfillExternalIDs(ctx); err != nil {
-		logger.Warn("refresh_metadata: external ids backfill failed", "error", err)
+		logger.WarnContext(ctx, "refresh_metadata: external ids backfill failed", "error", err)
 	}
 
 	result, err := showSvc.List(ctx, show.ListRequest{Page: 1, PerPage: 10000})
@@ -50,14 +39,20 @@ func runRefreshMetadata(ctx context.Context, showSvc *show.Service, logger *slog
 		return err
 	}
 
+	episodes, failed := 0, 0
 	for _, s := range result.Series {
+		ctx := beaconlog.With(ctx, "series_id", s.ID)
 		added, err := showSvc.RefreshEpisodes(ctx, s.ID)
 		if err != nil {
-			logger.Warn("refresh_metadata: failed for series",
+			failed++
+			logger.WarnContext(ctx, "refresh_metadata: failed for series",
 				"series", s.Title, "tmdb_id", s.TMDBID, "error", err)
 			continue
 		}
-		logger.Info("refresh_metadata: updated", "series", s.Title, "episodes_added", len(added))
+		episodes += len(added)
+		logger.DebugContext(ctx, "refresh_metadata: updated", "series", s.Title, "episodes_added", len(added))
 	}
+	scheduler.Report(ctx, len(result.Series) > 0,
+		"series", len(result.Series), "episodes_added", episodes, "series_failed", failed)
 	return nil
 }

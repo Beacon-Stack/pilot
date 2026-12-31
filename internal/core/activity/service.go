@@ -76,7 +76,7 @@ func (s *Service) handleEvent(ctx context.Context, e events.Event) {
 		CreatedAt: e.Timestamp.UTC().Format(time.RFC3339),
 	})
 	if err != nil {
-		s.logger.Warn("failed to record activity", "type", e.Type, "error", err)
+		s.logger.WarnContext(ctx, "failed to record activity", "type", e.Type, "error", err)
 	}
 }
 

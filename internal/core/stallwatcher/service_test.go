@@ -271,7 +271,7 @@ func newRig(t *testing.T) *testRig {
 	t.Cleanup(haulServer.Close)
 
 	mock := newMockQuerier()
-	blocklistSvc := blocklist.NewService(mock)
+	blocklistSvc := blocklist.NewService(mock, nil)
 
 	downloaderList := &fakeDownloaderLister{
 		configs: []downloader.Config{
@@ -846,7 +846,7 @@ func TestTick_SweepRespectsStartupGrace(t *testing.T) {
 var _ db.Querier = (*mockQuerier)(nil)
 
 // Compile-time check: blocklist.NewService must accept db.Querier.
-var _ = func() *blocklist.Service { return blocklist.NewService(nil) }
+var _ = func() *blocklist.Service { return blocklist.NewService(nil, nil) }
 
 // Suppress "imported and not used" errors from the parent package test
 // guard pattern when the file is built without the mock querier.

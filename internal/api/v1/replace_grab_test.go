@@ -196,10 +196,10 @@ func TestAutoSearch_NeverPicksTheDeadTorrentAgain(t *testing.T) {
 			reg.RegisterDownloader("add", func(json.RawMessage) (plugin.DownloadClient, error) { return client, nil })
 			f.exec(`INSERT INTO indexer_configs (id, name, kind, enabled, priority, settings, created_at, updated_at) VALUES ('i', 'i', 'list', TRUE, 1, '{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`)
 			f.exec(`INSERT INTO download_client_configs (id, name, kind, enabled, priority, settings, created_at, updated_at) VALUES ('client', 'c', 'add', TRUE, 1, '{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`)
-			bl := blocklist.NewService(f.q)
+			bl := blocklist.NewService(f.q, nil)
 			deps := autoSearchDeps{
 				ShowSvc: f.show, IndexerSvc: indexer.NewService(f.q, reg, bus, ratelimit.New(), logger),
-				DownloaderSvc: downloader.NewService(f.q, reg, bus), BlocklistSvc: bl,
+				DownloaderSvc: downloader.NewService(f.q, reg, bus, nil), BlocklistSvc: bl,
 			}
 			if c.block {
 				if err := bl.AddUserMarked(ctx, blocklist.StallEntry{SeriesID: "s1", ReleaseGUID: "guid-dead", ReleaseTitle: "x", Protocol: "torrent", InfoHash: deadHash}); err != nil {

@@ -70,6 +70,7 @@ func RegisterImportRoutes(api huma.API, svc *sonarrimport.Service) {
 		if err != nil {
 			return nil, huma.NewError(http.StatusBadRequest, "Sonarr import failed", err)
 		}
+		logChange(ctx, "Sonarr import finished", "result", result)
 		return &sonarrExecuteOutput{Body: result}, nil
 	})
 }

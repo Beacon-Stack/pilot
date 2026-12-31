@@ -41,7 +41,7 @@ func (s *Service) applyReleaseProfiles(ctx context.Context, results []SearchResu
 	m, err := releaseprofile.LoadMatcher(ctx, s.q)
 	if err != nil {
 		if s.logger != nil {
-			s.logger.Warn("could not load release profiles; not applying them", "error", err)
+			s.logger.WarnContext(ctx, "could not load release profiles; not applying them", "error", err)
 		}
 		return
 	}
@@ -58,7 +58,7 @@ func (s *Service) applyLanguagePreference(ctx context.Context, results []SearchR
 	pref, err := language.NewStore(s.q).Get(ctx)
 	if err != nil {
 		if s.logger != nil {
-			s.logger.Warn("could not load the language preference; not applying it", "error", err)
+			s.logger.WarnContext(ctx, "could not load the language preference; not applying it", "error", err)
 		}
 		return
 	}
@@ -137,12 +137,12 @@ func (s *Service) newFinisher(ctx context.Context, rows []db.IndexerConfig) fini
 	if m, err := releaseprofile.LoadMatcher(ctx, s.q); err == nil {
 		f.profiles = m
 	} else if s.logger != nil {
-		s.logger.Warn("could not load release profiles; not applying them", "error", err)
+		s.logger.WarnContext(ctx, "could not load release profiles; not applying them", "error", err)
 	}
 	if pref, err := language.NewStore(s.q).Get(ctx); err == nil {
 		f.language = &pref
 	} else if s.logger != nil {
-		s.logger.Warn("could not load the language preference; not applying it", "error", err)
+		s.logger.WarnContext(ctx, "could not load the language preference; not applying it", "error", err)
 	}
 	return f
 }

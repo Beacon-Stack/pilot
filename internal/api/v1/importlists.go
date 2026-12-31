@@ -155,6 +155,7 @@ func RegisterImportListRoutes(api huma.API, svc *importlist.Service) {
 		if err != nil {
 			return nil, huma.NewError(http.StatusBadRequest, "failed to create import list", err)
 		}
+		logChange(ctx, "import list created", "import_list_id", cfg.ID, "import_list", cfg.Name, "kind", cfg.Kind, "enabled", cfg.Enabled)
 		return &importListGetOutput{Body: importListToBody(cfg)}, nil
 	})
 
@@ -191,6 +192,7 @@ func RegisterImportListRoutes(api huma.API, svc *importlist.Service) {
 			}
 			return nil, huma.NewError(http.StatusBadRequest, "failed to update import list", err)
 		}
+		logChange(ctx, "import list changed", "import_list_id", cfg.ID, "import_list", cfg.Name, "kind", cfg.Kind, "enabled", cfg.Enabled)
 		return &importListGetOutput{Body: importListToBody(cfg)}, nil
 	})
 
@@ -203,9 +205,11 @@ func RegisterImportListRoutes(api huma.API, svc *importlist.Service) {
 		Tags:          tags,
 		DefaultStatus: http.StatusNoContent,
 	}, func(ctx context.Context, input *importListIDInput) (*importListDeleteOutput, error) {
+		old, _ := svc.Get(ctx, input.ID) // for its name in the log
 		if err := svc.Delete(ctx, input.ID); err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to delete import list", err)
 		}
+		logChange(ctx, "import list deleted", "import_list_id", input.ID, "import_list", old.Name)
 		return nil, nil
 	})
 
@@ -218,9 +222,13 @@ func RegisterImportListRoutes(api huma.API, svc *importlist.Service) {
 		Tags:          tags,
 		DefaultStatus: http.StatusNoContent,
 	}, func(ctx context.Context, input *importListIDInput) (*importListTestOutput, error) {
+		cfg, _ := svc.Get(ctx, input.ID) // for its name in the log
+		about := []any{"import_list_id", input.ID, "import_list", cfg.Name}
 		if err := svc.Test(ctx, input.ID); err != nil {
+			logTest(ctx, "import list", err, about...)
 			return nil, huma.NewError(http.StatusBadRequest, "test failed", err)
 		}
+		logTest(ctx, "import list", nil, about...)
 		return nil, nil
 	})
 
@@ -307,6 +315,7 @@ func RegisterImportListRoutes(api huma.API, svc *importlist.Service) {
 		if err != nil {
 			return nil, huma.NewError(http.StatusBadRequest, "failed to create exclusion", err)
 		}
+		logChange(ctx, "import list exclusion added", "tmdb_id", e.TMDbID, "title", e.Title)
 		return &exclusionCreateOutput{Body: &exclusionBody{
 			ID:        e.ID,
 			TMDbID:    e.TMDbID,
@@ -328,6 +337,7 @@ func RegisterImportListRoutes(api huma.API, svc *importlist.Service) {
 		if err := svc.DeleteExclusion(ctx, input.ID); err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to delete exclusion", err)
 		}
+		logChange(ctx, "import list exclusion removed", "exclusion_id", input.ID)
 		return nil, nil
 	})
 }

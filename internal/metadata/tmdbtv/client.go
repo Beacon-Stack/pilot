@@ -22,7 +22,6 @@ import (
 const (
 	defaultBaseURL = "https://api.themoviedb.org/3"
 	httpTimeout    = 30 * time.Second
-	redactedAPIKey = "***"
 
 	// TMDB allows ~50 req/s; we stay well under it to leave headroom for
 	// bursts (Discover browsing, metadata refresh) and avoid 429s.
@@ -37,7 +36,8 @@ const (
 var userAgent = appinfo.AppName + "/0.1.0"
 
 // Client is a TMDB API v3 HTTP client scoped to TV series endpoints.
-// All outbound requests are logged. The API key is never logged.
+// Every request is logged at DEBUG, by path: the query string, which holds
+// the API key, is left out.
 // Outbound calls are rate-limited and GET responses are cached for a short
 // TTL. Client is safe for concurrent use.
 type Client struct {
@@ -668,12 +668,6 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, dst an
 	}
 	req.Header.Set("User-Agent", userAgent)
 
-	// Log the URL with the API key redacted.
-	c.logger.InfoContext(ctx, "tmdbtv request",
-		slog.String("method", http.MethodGet),
-		slog.String("url", redactAPIKey(rawURL, c.apiKey)),
-	)
-
 	if c.limiter != nil {
 		if err := c.limiter.Wait(ctx); err != nil {
 			return fmt.Errorf("rate limiter: %w", err)
@@ -681,7 +675,15 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, dst an
 	}
 
 	started, status := time.Now(), 0
-	defer func() { c.metrics.Done(ctx, time.Since(started), status, err) }()
+	defer func() {
+		took := time.Since(started)
+		c.metrics.Done(ctx, took, status, err)
+		args := []any{"path", path, "status", status, "duration_ms", took.Milliseconds()}
+		if err != nil {
+			args = append(args, "error", err)
+		}
+		c.logger.DebugContext(ctx, "tmdbtv request", args...)
+	}()
 
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -747,13 +749,4 @@ func mapStatus(tmdbStatus string) string {
 	default:
 		return "upcoming"
 	}
-}
-
-// redactAPIKey replaces the api_key query parameter value in a URL string with "***".
-// Best-effort: returns the original string if nothing to replace.
-func redactAPIKey(rawURL, apiKey string) string {
-	if apiKey == "" {
-		return rawURL
-	}
-	return strings.ReplaceAll(rawURL, "api_key="+apiKey, "api_key="+redactedAPIKey)
 }

@@ -1,6 +1,10 @@
 package pulse
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"context"
+
+	"github.com/prometheus/client_golang/prometheus"
+)
 
 // Instrument exposes the connection to Pulse and the syncs from it as
 // metrics. Call it once, before StartSyncLoop.
@@ -18,8 +22,9 @@ func (i *Integration) Instrument(reg prometheus.Registerer) {
 	reg.MustRegister(i.syncs)
 }
 
-// synced counts one sync and hands its error back.
-func (i *Integration) synced(what string, err error) error {
+// synced counts one sync and logs its failure, or that it works again: a
+// Pulse that stays away is said once, not at every sync.
+func (i *Integration) synced(ctx context.Context, what string, err error) {
 	if i.syncs != nil {
 		outcome := "ok"
 		if err != nil {
@@ -27,5 +32,9 @@ func (i *Integration) synced(what string, err error) error {
 		}
 		i.syncs.WithLabelValues(what, outcome).Inc()
 	}
-	return err
+	if err != nil {
+		i.failing.Failed(ctx, what, err, "pulse: sync failed", "what", what)
+		return
+	}
+	i.failing.OK(ctx, what, "pulse: sync works again", "what", what)
 }

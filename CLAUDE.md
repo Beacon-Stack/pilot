@@ -69,3 +69,47 @@ named `pilot_*`.
   release name, query, user or URL. Label by id where there are only a few
   (indexers, libraries, download clients), and name them in one `_info`
   metric. No secrets or addresses anywhere.
+
+## Logging
+
+The logger is `log/slog` through `pkg/log` in the Pulse module
+(`beaconlog`). Every line is scrubbed on its way out by
+`internal/redact`; that is a net, not a reason to log a secret.
+
+- **ERROR**: a person has to do something. A folder that can't be read or
+  written, an import that failed for good, refused credentials, a database
+  error, a panic.
+- **WARN**: something failed and Pilot carries on or tries again.
+- **INFO**: the story. One line per thing that happened, verb, object and
+  outcome: a change made through the API, a search and its result, a grab,
+  a download, an import, an upgrade, a delete. Never in a per-item loop.
+- **DEBUG**: why. Each release turned down and the reason, each file an
+  import looked at, each outbound call, each quiet poll and task run.
+
+Rules:
+
+- Use the `...Context` forms and pass the ctx on. The ids travel on it:
+  `beaconlog.With(ctx, ...)` adds fields, `grablog.With(ctx, grab)` adds a
+  grab's, `beaconlog.Detach(ctx)` keeps them for work that outlives the
+  request. All lines of one grab share `grab_id` from the moment its
+  history row exists; in RSS that is just after the download client has it.
+- Fields: `component`, `request_id`, `caller` (`api_key`, `session` or
+  `local`), `task`, `run_id`, `search` (why it ran), `grab_id`,
+  `series_id`, `episode_id` or `season`, `indexer`, `client`,
+  `duration_ms`, `error`. `service`, `level`, `msg` and `time` belong to
+  the log viewer.
+- `component` is set in `cmd/pilot/main.go`: `app`, `api`, `activity`,
+  `backup`, `blocklist`, `downloader`, `events`, `health`, `importer`,
+  `importlist`, `indexer`, `library`, `mediaserver`, `metadata`,
+  `notifications`, `pulse`, `queue`, `recyclebin`, `removal`,
+  `scheduler`, `search`, `show`, `sonarrimport`, `stallwatcher`, `stats`,
+  `subtitles`.
+- Something polled goes through `internal/failing`: said when it starts
+  failing and when it works again, DEBUG in between.
+- A scheduled job calls `scheduler.Report(ctx, did, fields...)`; its
+  "task finished" line is at INFO only when it did something or was slow.
+- A handler that changes something calls `logChange` (`internal/api/v1`).
+- HTTP clients use `httplog.Transport`, which logs host, status and time.
+- Never in a log: keys, passwords, tokens, cookies, `Authorization`
+  values, or an outbound URL with its path or query. Titles and file paths
+  are fine. `TestLog_NoSecretsAtDebug` checks a whole grab for them.

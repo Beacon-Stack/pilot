@@ -10,7 +10,9 @@ package health
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"sort"
 	"sync"
@@ -20,6 +22,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/indexer"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/diskspace"
+	"github.com/beacon-stack/pilot/internal/failing"
 )
 
 // Level is how serious an issue is.
@@ -84,12 +87,18 @@ type Service struct {
 	targets   []Target
 	checkedAt time.Time
 	running   chan struct{} // closed when the running check ends; nil when idle
+
+	failing *failing.Tracker // says when a check goes bad and when it recovers; nil until SetLogger
 }
 
 // NewService creates a Service.
 func NewService(q db.Querier, clients Lister[downloader.Config], indexers Lister[indexer.Config]) *Service {
 	return &Service{q: q, clients: clients, indexers: indexers, free: diskspace.Free, now: time.Now}
 }
+
+// SetLogger makes the checks log when something goes bad and when it
+// recovers. A check that finds the same as before logs nothing new.
+func (s *Service) SetLogger(logger *slog.Logger) { s.failing = failing.New(logger) }
 
 // Report returns library issues (checked now) plus the last connectivity
 // result. If connectivity was never checked, it is checked first.
@@ -134,10 +143,10 @@ func (s *Service) CheckConnectivity(ctx context.Context) {
 	s.running = done
 	s.mu.Unlock()
 
-	clientIssues, targets := checkAll(ctx, s.clients, SourceDownloadClient, "download client",
+	clientIssues, targets := checkAll(ctx, s.failing, s.clients, SourceDownloadClient, "download client",
 		func(c downloader.Config) (string, string, bool) { return c.ID, c.Name, c.Enabled },
 		"No download client is enabled, so nothing can be downloaded.")
-	indexerIssues, indexers := checkAll(ctx, s.indexers, SourceIndexer, "indexer",
+	indexerIssues, indexers := checkAll(ctx, s.failing, s.indexers, SourceIndexer, "indexer",
 		func(c indexer.Config) (string, string, bool) { return c.ID, c.Name, c.Enabled },
 		"No indexer is enabled, so Pilot can't find releases.")
 
@@ -152,7 +161,7 @@ func (s *Service) CheckConnectivity(ctx context.Context) {
 
 // checkAll lists the configs, reports none enabled, and tests the
 // enabled ones in parallel.
-func checkAll[T any](ctx context.Context, l Lister[T], source, noun string,
+func checkAll[T any](ctx context.Context, track *failing.Tracker, l Lister[T], source, noun string,
 	ident func(T) (id, name string, enabled bool), noneMsg string) ([]Issue, []Target) {
 	if l == nil {
 		return nil, nil
@@ -169,8 +178,11 @@ func checkAll[T any](ctx context.Context, l Lister[T], source, noun string,
 		}
 	}
 	if len(enabled) == 0 {
+		track.Failed(ctx, source, errors.New(noneMsg), "health: nothing is enabled", "source", source)
 		return []Issue{{Source: source, Level: LevelError, Message: noneMsg}}, nil
 	}
+
+	track.OK(ctx, source, "health: something is enabled again", "source", source)
 
 	failed := make([]string, len(enabled))
 	var wg sync.WaitGroup
@@ -182,7 +194,12 @@ func checkAll[T any](ctx context.Context, l Lister[T], source, noun string,
 			defer cancel()
 			if err := l.Test(tctx, t.id); err != nil {
 				failed[i] = fmt.Sprintf("Can't reach %s %q: %v", noun, t.name, err)
+				if ctx.Err() == nil { // an abandoned run says nothing about the target
+					track.Failed(ctx, source+":"+t.id, err, "health: "+noun+" does not answer", source, t.name, source+"_id", t.id)
+				}
+				return
 			}
+			track.OK(ctx, source+":"+t.id, "health: "+noun+" answers again", source, t.name, source+"_id", t.id)
 		}()
 	}
 	wg.Wait()
@@ -213,21 +230,29 @@ func (s *Service) libraryIssues(ctx context.Context) []Issue {
 		return []Issue{{Source: SourceLibrary, Level: LevelError, Message: fmt.Sprintf("Could not list libraries: %v", err)}}
 	}
 	if len(libs) == 0 {
-		return []Issue{{Source: SourceLibrary, Level: LevelWarning, Message: "No library is set up, so there is nowhere to import downloads."}}
+		msg := "No library is set up, so there is nowhere to import downloads."
+		s.failing.Failed(ctx, SourceLibrary, errors.New(msg), "health: no library is set up")
+		return []Issue{{Source: SourceLibrary, Level: LevelWarning, Message: msg}}
 	}
+	s.failing.OK(ctx, SourceLibrary, "health: a library is set up")
 	var issues []Issue
 	for _, lib := range libs {
+		folder, space := SourceLibrary+":"+lib.ID, SourceLibrary+"_space:"+lib.ID
+		about := []any{"library", lib.Name, "library_id", lib.ID, "path", lib.RootPath}
 		info, err := os.Stat(lib.RootPath)
 		switch {
 		case err != nil:
+			s.failing.FailedForGood(ctx, folder, err, "health: library folder is missing or unreadable", about...)
 			issues = append(issues, Issue{Source: SourceLibrary, Level: LevelError,
 				Message: fmt.Sprintf("Library %q: root folder %s is missing or unreadable (%v).", lib.Name, lib.RootPath, err)})
 			continue
 		case !info.IsDir():
+			s.failing.FailedForGood(ctx, folder, errors.New("not a folder"), "health: library folder is not a folder", about...)
 			issues = append(issues, Issue{Source: SourceLibrary, Level: LevelError,
 				Message: fmt.Sprintf("Library %q: root folder %s is not a folder.", lib.Name, lib.RootPath)})
 			continue
 		}
+		s.failing.OK(ctx, folder, "health: library folder is there again", about...)
 		if lib.MinFreeSpaceGb <= 0 {
 			continue
 		}
@@ -236,9 +261,13 @@ func (s *Service) libraryIssues(ctx context.Context) []Issue {
 			continue
 		}
 		if minFree := uint64(lib.MinFreeSpaceGb) * diskspace.GB; avail < minFree {
+			s.failing.Failed(ctx, space, fmt.Errorf("%.1f GB free, minimum is %d GB", float64(avail)/diskspace.GB, lib.MinFreeSpaceGb),
+				"health: library is low on space", about...)
 			issues = append(issues, Issue{Source: SourceLibrary, Level: LevelWarning,
 				Message: fmt.Sprintf("Library %q has %.1f GB free, below its minimum of %d GB. Imports that need to copy files will wait until space is freed.",
 					lib.Name, float64(avail)/diskspace.GB, lib.MinFreeSpaceGb)})
+		} else {
+			s.failing.OK(ctx, space, "health: library has enough space again", about...)
 		}
 	}
 	return issues

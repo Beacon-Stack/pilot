@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
 	"github.com/beacon-stack/pilot/internal/core/blocklist"
 	"github.com/beacon-stack/pilot/internal/core/downloader"
 	"github.com/beacon-stack/pilot/internal/core/indexer"
@@ -79,14 +81,14 @@ func (h *searchRequestHandler) handle(ctx context.Context, e events.Event) {
 		return
 	}
 	if e.ShowID == "" {
-		h.logger.Warn("search request: event has no series")
+		h.logger.WarnContext(ctx, "search request: event has no series")
 		return
 	}
 	var items []searchItem
 	if all, _ := e.Data["all_missing"].(bool); all {
 		episodes, err := h.listEpisodes(ctx, e.ShowID)
 		if err != nil {
-			h.logger.Warn("search request: listing episodes failed", "series_id", e.ShowID, "error", err)
+			h.logger.WarnContext(ctx, "search request: listing episodes failed", "series_id", e.ShowID, "error", err)
 			return
 		}
 		if season, ok := eventInt(e.Data, "season"); ok {
@@ -98,15 +100,15 @@ func (h *searchRequestHandler) handle(ctx context.Context, e events.Event) {
 		for _, id := range ids {
 			season, episode, err := h.lookupEpisode(ctx, id)
 			if err != nil {
-				h.logger.Warn("search request: episode lookup failed",
+				h.logger.WarnContext(ctx, "search request: episode lookup failed",
 					"series_id", e.ShowID, "episode_id", id, "error", err)
 				continue
 			}
 			items = append(items, searchItem{target: queuedEpisode(e.ShowID, id, season, episode)})
 		}
 	}
-	if queued := h.queue.add(items); queued > 0 {
-		h.logger.Info("search request: searches queued", "series_id", e.ShowID, "searches", queued)
+	if queued := h.queue.add(ctx, items); queued > 0 {
+		h.logger.InfoContext(ctx, "search request: searches queued", "series_id", e.ShowID, "searches", queued)
 	}
 }
 
@@ -204,11 +206,18 @@ type searchItem struct {
 	fallback []autoSearchParams
 }
 
+// queuedSearch is a searchItem waiting its turn, with the log fields of
+// whatever asked for it.
+type queuedSearch struct {
+	searchItem
+	ctx context.Context
+}
+
 // searchQueue runs searches one at a time in the background. A search
 // already waiting is not queued twice.
 type searchQueue struct {
 	mu      sync.Mutex
-	pending []searchItem
+	pending []queuedSearch
 	queued  map[string]bool // keys of pending searches and the one running
 	running bool
 
@@ -233,7 +242,8 @@ func searchKey(p autoSearchParams) string {
 }
 
 // add queues the items not already waiting and returns how many it took.
-func (q *searchQueue) add(items []searchItem) int {
+// Their searches keep the log fields of ctx, but not its deadline.
+func (q *searchQueue) add(ctx context.Context, items []searchItem) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	added := 0
@@ -243,7 +253,7 @@ func (q *searchQueue) add(items []searchItem) int {
 			continue
 		}
 		q.queued[key] = true
-		q.pending = append(q.pending, it)
+		q.pending = append(q.pending, queuedSearch{searchItem: it, ctx: beaconlog.Detach(ctx)})
 		added++
 	}
 	if added > 0 && !q.running {
@@ -254,7 +264,6 @@ func (q *searchQueue) add(items []searchItem) int {
 }
 
 func (q *searchQueue) run() {
-	ctx := context.Background()
 	for {
 		q.mu.Lock()
 		if len(q.pending) == 0 {
@@ -269,9 +278,9 @@ func (q *searchQueue) run() {
 		q.pending = q.pending[1:]
 		q.mu.Unlock()
 
-		if !q.searchOne(ctx, it.target) {
+		if !q.searchOne(it.ctx, it.target) {
 			for _, f := range it.fallback {
-				q.searchOne(ctx, f)
+				q.searchOne(it.ctx, f)
 			}
 		}
 
@@ -285,15 +294,17 @@ func (q *searchQueue) run() {
 // grabbed a release.
 func (q *searchQueue) searchOne(ctx context.Context, t autoSearchParams) bool {
 	if !q.wanted(ctx, t) {
+		q.logger.DebugContext(ctx, "queued search dropped: no longer wanted",
+			"series_id", t.SeriesID, "season", t.Season, "episode", t.Episode)
 		return false
 	}
 	res, err := q.search(ctx, t)
 	if err != nil {
-		q.logger.Warn("queued search failed",
+		q.logger.WarnContext(ctx, "queued search failed",
 			"series_id", t.SeriesID, "season", t.Season, "episode", t.Episode, "error", err)
 		return false
 	}
-	q.logger.Info("queued search finished",
+	q.logger.DebugContext(ctx, "queued search finished",
 		"series_id", t.SeriesID, "season", t.Season, "episode", t.Episode,
 		"result", res.Result, "release", res.ReleaseTitle, "reason", res.Reason)
 	return res.Result == "grabbed"

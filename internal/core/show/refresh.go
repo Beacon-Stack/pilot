@@ -43,7 +43,7 @@ func (s *Service) RefreshMetadata(ctx context.Context, seriesID string) (Series,
 
 	altTitles, altErr := s.meta.GetAlternativeTitles(ctx, int(row.TmdbID))
 	if altErr != nil {
-		s.logger.Warn("refresh metadata: alternate titles fetch failed (continuing)",
+		s.logger.WarnContext(ctx, "refresh metadata: alternate titles fetch failed (continuing)",
 			"series_id", seriesID, "tmdb_id", row.TmdbID, "error", altErr)
 		altTitles = nil
 	}
@@ -92,7 +92,7 @@ func (s *Service) RefreshMetadata(ctx context.Context, seriesID string) (Series,
 		updated.SeriesType = "anime"
 	}
 
-	s.logger.Info("series metadata refreshed",
+	s.logger.DebugContext(ctx, "series metadata refreshed",
 		"series_id", seriesID,
 		"tmdb_id", row.TmdbID,
 		"alternate_titles_count", len(altTitles))
@@ -155,7 +155,7 @@ func (s *Service) RefreshEpisodes(ctx context.Context, seriesID string) ([]Episo
 		details, err := s.meta.GetSeasonEpisodes(ctx, tmdbID, ss.SeasonNumber)
 		if err != nil {
 			// The season is tried again on the next refresh.
-			s.logger.Warn("refresh: failed to fetch season episodes",
+			s.logger.WarnContext(ctx, "refresh: failed to fetch season episodes",
 				"tmdb_id", tmdbID, "season", ss.SeasonNumber, "error", err)
 			continue
 		}
@@ -172,7 +172,7 @@ func (s *Service) RefreshEpisodes(ctx context.Context, seriesID string) ([]Episo
 				return added, fmt.Errorf("create season %d: %w", ss.SeasonNumber, err)
 			}
 			seasons[ss.SeasonNumber] = season
-			s.logger.Info("refresh: season added",
+			s.logger.InfoContext(ctx, "refresh: season added",
 				"series_id", seriesID, "title", series.Title,
 				"season", ss.SeasonNumber, "monitored", season.Monitored)
 		}
@@ -212,10 +212,10 @@ func (s *Service) RefreshEpisodes(ctx context.Context, seriesID string) ([]Episo
 	// seasons, so the new episodes need theirs.
 	if series.SeriesType == "anime" {
 		if err := s.populateAbsoluteNumbers(ctx, seriesID); err != nil {
-			s.logger.Warn("refresh: absolute numbers not updated", "series_id", seriesID, "error", err)
+			s.logger.WarnContext(ctx, "refresh: absolute numbers not updated", "series_id", seriesID, "error", err)
 		}
 	}
-	s.logger.Info("refresh: episodes added",
+	s.logger.InfoContext(ctx, "refresh: episodes added",
 		"series_id", seriesID, "title", series.Title, "episodes", len(added))
 	if series.Monitored {
 		s.requestSearch(ctx, seriesID, recentlyAired(added, time.Now()))
@@ -356,7 +356,7 @@ func (s *Service) BackfillExternalIDs(ctx context.Context) (int, error) {
 		}
 		ids, err := lookup.GetExternalIDs(ctx, int(row.TmdbID))
 		if err != nil {
-			s.logger.Warn("external ids: lookup failed", "series_id", row.ID, "tmdb_id", row.TmdbID, "error", err)
+			s.logger.WarnContext(ctx, "external ids: lookup failed", "series_id", row.ID, "tmdb_id", row.TmdbID, "error", err)
 			continue
 		}
 		imdb := ids.IMDBID
@@ -370,7 +370,7 @@ func (s *Service) BackfillExternalIDs(ctx context.Context) (int, error) {
 		updated++
 	}
 	if updated > 0 {
-		s.logger.Info("external ids: filled in", "series", updated)
+		s.logger.InfoContext(ctx, "external ids: filled in", "series", updated)
 	}
 	return updated, nil
 }

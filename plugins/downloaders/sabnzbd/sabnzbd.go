@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/beacon-stack/pilot/internal/httplog"
 	"github.com/beacon-stack/pilot/internal/redact"
 	"github.com/beacon-stack/pilot/internal/registry"
 	"github.com/beacon-stack/pilot/internal/safedialer"
@@ -65,7 +66,7 @@ func New(cfg Config) *Client {
 	base := strings.TrimRight(cfg.URL, "/") + "/sabnzbd/api?output=json&apikey=" + url.QueryEscape(cfg.APIKey)
 	return &Client{
 		cfg:  cfg,
-		http: &http.Client{Timeout: 30 * time.Second, Transport: safedialer.LANTransport()},
+		http: &http.Client{Timeout: 30 * time.Second, Transport: httplog.Transport("downloader", safedialer.LANTransport())},
 		base: base,
 	}
 }

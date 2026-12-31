@@ -23,6 +23,7 @@ import (
 	"github.com/beacon-stack/pilot/internal/core/dbutil"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
 	"github.com/beacon-stack/pilot/internal/events"
+	"github.com/beacon-stack/pilot/internal/grablog"
 )
 
 // MaxRetriesPerEpisode is the circuit breaker: once this many stall or
@@ -60,6 +61,7 @@ func New(bl Blocklister, bus Publisher, logger *slog.Logger) *Handler {
 // message, if it gave one. The caller is responsible for having already
 // recorded the grab's status as failed.
 func (h *Handler) HandleDownloadFailed(ctx context.Context, g db.GrabHistory, clientError string) error {
+	ctx = grablog.With(ctx, g)
 	episodeID := dbutil.NullStringValue(g.EpisodeID)
 	infoHash := dbutil.NullStringValue(g.InfoHash)
 
@@ -68,9 +70,7 @@ func (h *Handler) HandleDownloadFailed(ctx context.Context, g db.GrabHistory, cl
 		notes += ": " + clientError
 	}
 
-	h.logger.Warn("failedgrab: blocklisting failed download",
-		"grab_id", g.ID,
-		"series_id", g.SeriesID,
+	h.logger.WarnContext(ctx, "failedgrab: blocklisting failed download",
 		"release", g.ReleaseTitle,
 		"client_error", clientError,
 		"source", g.Source,
@@ -113,12 +113,12 @@ func (h *Handler) HandleDownloadFailed(ctx context.Context, g db.GrabHistory, cl
 
 	recent, err := h.blocklist.CountRecentStalls(ctx, g.SeriesID, episodeID)
 	if err != nil {
-		h.logger.Warn("failedgrab: counting recent failures", "error", err)
+		h.logger.WarnContext(ctx, "failedgrab: counting recent failures", "release", g.ReleaseTitle, "error", err)
 		return nil
 	}
 	if recent >= MaxRetriesPerEpisode {
-		h.logger.Info("failedgrab: circuit breaker tripped, not re-searching",
-			"series_id", g.SeriesID, "episode_id", episodeID, "failure_count", recent)
+		h.logger.InfoContext(ctx, "failedgrab: circuit breaker tripped, not re-searching",
+			"release", g.ReleaseTitle, "failure_count", recent)
 		h.bus.Publish(ctx, events.Event{
 			Type:   events.TypeGrabStalledGaveUp,
 			ShowID: g.SeriesID,
@@ -139,6 +139,7 @@ func (h *Handler) HandleDownloadFailed(ctx context.Context, g db.GrabHistory, cl
 	if g.SeasonNumber != nil {
 		data["season"] = *g.SeasonNumber
 	}
+	h.logger.InfoContext(ctx, "failedgrab: asking for another release", "release", g.ReleaseTitle, "retry", recent+1, "max_retries", MaxRetriesPerEpisode)
 	h.bus.Publish(ctx, events.Event{Type: events.TypeAutoSearchRetry, ShowID: g.SeriesID, Data: data})
 	return nil
 }

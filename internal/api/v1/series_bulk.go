@@ -58,6 +58,7 @@ func RegisterSeriesBulkRoutes(api huma.API, svc *seriesbulk.Service) {
 		if err != nil {
 			return nil, seriesBulkError(err)
 		}
+		logChange(ctx, "several series edited", append([]any{"count", n, "series_ids", input.Body.IDs}, bulkChanges(input.Body)...)...)
 		out := &seriesBulkResult{}
 		out.Body.Count = n
 		return out, nil
@@ -74,8 +75,27 @@ func RegisterSeriesBulkRoutes(api huma.API, svc *seriesbulk.Service) {
 		if err != nil {
 			return nil, seriesBulkError(err)
 		}
+		logChange(ctx, "several series deleted", "count", n, "series_ids", input.Body.IDs, "delete_files", input.Body.DeleteFiles)
 		out := &seriesBulkResult{}
 		out.Body.Count = n
 		return out, nil
 	})
+}
+
+// bulkChanges lists the fields a bulk edit sets, for the log.
+func bulkChanges(b seriesBulkEditBody) []any {
+	var out []any
+	if b.Monitored != nil {
+		out = append(out, "monitored", *b.Monitored)
+	}
+	if b.QualityProfileID != nil {
+		out = append(out, "quality_profile_id", *b.QualityProfileID)
+	}
+	if b.LibraryID != nil {
+		out = append(out, "library_id", *b.LibraryID)
+	}
+	if b.SeriesType != nil {
+		out = append(out, "series_type", *b.SeriesType)
+	}
+	return out
 }

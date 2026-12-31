@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/beacon-stack/pilot/internal/core/dbutil"
 	db "github.com/beacon-stack/pilot/internal/db/generated"
+	"github.com/beacon-stack/pilot/internal/grablog"
 )
 
 // ErrAlreadyBlocklisted is returned when adding a GUID that is already on the blocklist.
@@ -55,12 +57,16 @@ type Entry struct {
 
 // Service manages the release blocklist.
 type Service struct {
-	q db.Querier
+	q      db.Querier
+	logger *slog.Logger
 }
 
-// NewService creates a new Service.
-func NewService(q db.Querier) *Service {
-	return &Service{q: q}
+// NewService creates a new Service. A nil logger means slog.Default().
+func NewService(q db.Querier, logger *slog.Logger) *Service {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Service{q: q, logger: logger}
 }
 
 // Add inserts a new user-marked blocklist entry. Returns ErrAlreadyBlocklisted
@@ -164,6 +170,8 @@ func (s *Service) insert(ctx context.Context, p insertParams) error {
 		}
 		return fmt.Errorf("inserting blocklist entry: %w", err)
 	}
+	s.logger.InfoContext(grablog.For(ctx, p.SeriesID, dbutil.NullableString(p.EpisodeID), nil), "release blocklisted",
+		"release", p.ReleaseTitle, "reason", p.Reason, "notes", p.Notes)
 	return nil
 }
 
@@ -210,6 +218,7 @@ func (s *Service) RemoveByGUID(ctx context.Context, releaseGUID string) error {
 	if err := s.q.DeleteBlocklistEntryByGUID(ctx, releaseGUID); err != nil {
 		return fmt.Errorf("deleting blocklist entry by guid: %w", err)
 	}
+	s.logger.InfoContext(ctx, "release taken off the blocklist to be grabbed anyway")
 	return nil
 }
 
@@ -288,6 +297,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := s.q.DeleteBlocklistEntry(ctx, id); err != nil {
 		return fmt.Errorf("deleting blocklist entry %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "release taken off the blocklist", "blocklist_id", id)
 	return nil
 }
 
@@ -296,5 +306,6 @@ func (s *Service) Clear(ctx context.Context) error {
 	if err := s.q.ClearBlocklist(ctx); err != nil {
 		return fmt.Errorf("clearing blocklist: %w", err)
 	}
+	s.logger.InfoContext(ctx, "blocklist cleared")
 	return nil
 }
